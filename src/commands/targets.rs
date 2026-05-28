@@ -21,24 +21,20 @@ pub(crate) fn targets_list(paths: &AppPaths) -> Result<()> {
 
 pub(crate) fn targets_add(paths: &AppPaths, args: TargetAddArgs) -> Result<()> {
     let mut config = Config::load(&paths.config_path)?;
-    let target_path = expand_tilde(args.path);
-    Target {
-        name: args.name.clone(),
-        path: target_path.clone(),
-    }
-    .active_asar_path()?;
+    let new_target = Target {
+        name: args.name,
+        path: expand_tilde(args.path),
+    };
+    new_target.active_asar_path()?;
 
     if let Some(target) = config
         .targets
         .iter_mut()
-        .find(|target| target.name == args.name)
+        .find(|target| target.name == new_target.name)
     {
-        target.path = target_path;
+        target.path = new_target.path;
     } else {
-        config.targets.push(crate::config::Target {
-            name: args.name,
-            path: target_path,
-        });
+        config.targets.push(new_target);
     }
     config.targets.sort_by(|a, b| a.name.cmp(&b.name));
     config.save(&paths.config_path)?;

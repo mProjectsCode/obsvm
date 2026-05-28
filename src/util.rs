@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -177,6 +177,36 @@ pub(crate) fn ensure_option_not_empty(label: &str, value: Option<&str>) -> Resul
         bail!("{label} must not be empty");
     }
     Ok(())
+}
+
+pub(crate) fn is_interactive() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    if std::env::var_os("OBSVM_NONINTERACTIVE").is_some() {
+        return false;
+    }
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+pub(crate) fn prompt_yes_no(prompt: &str) -> Result<bool> {
+    let answer = prompt_line(prompt)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+pub(crate) fn prompt_line(prompt: &str) -> Result<String> {
+    print!("{prompt}");
+    io::stdout().flush().context("failed to flush prompt")?;
+
+    let mut answer = String::new();
+    io::stdin()
+        .lock()
+        .read_line(&mut answer)
+        .context("failed to read prompt answer")?;
+    Ok(answer)
 }
 
 pub(crate) fn alias_label(alias: Option<&str>) -> String {

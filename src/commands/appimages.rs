@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{self, BufRead, ErrorKind, IsTerminal, Write};
+use std::io::{ErrorKind, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
@@ -18,7 +18,7 @@ use crate::import::source::fetch_appimage_source;
 use crate::paths::AppPaths;
 use crate::util::{
     MAX_APPIMAGE_BYTES, alias_label, appimage_id, copy_limited, ensure_option_not_empty,
-    sha256_file, short_hash, unreferenced_files,
+    is_interactive, prompt_yes_no, sha256_file, short_hash, unreferenced_files,
 };
 
 pub(crate) fn appimage_install(paths: &AppPaths, args: AppImageInstallArgs) -> Result<()> {
@@ -563,16 +563,6 @@ fn make_executable(path: &Path) -> Result<()> {
         .with_context(|| format!("failed to make {} executable", path.display()))
 }
 
-fn is_interactive() -> bool {
-    if cfg!(test) {
-        return false;
-    }
-    if std::env::var_os("OBSVM_NONINTERACTIVE").is_some() {
-        return false;
-    }
-    io::stdin().is_terminal() && io::stdout().is_terminal()
-}
-
 fn use_or_prompt_after_install(
     paths: &AppPaths,
     appimage_id: &str,
@@ -610,21 +600,6 @@ fn referenced_appimage_files(catalog: &AppImageCatalog) -> HashSet<String> {
         .iter()
         .map(|appimage| appimage.stored_file.clone())
         .collect()
-}
-
-fn prompt_yes_no(prompt: &str) -> Result<bool> {
-    print!("{prompt}");
-    io::stdout().flush().context("failed to flush prompt")?;
-
-    let mut answer = String::new();
-    io::stdin()
-        .lock()
-        .read_line(&mut answer)
-        .context("failed to read prompt answer")?;
-    Ok(matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes"
-    ))
 }
 
 #[cfg(test)]

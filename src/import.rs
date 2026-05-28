@@ -1,9 +1,7 @@
 pub(crate) mod source;
 mod storage;
 
-use std::io::{self, BufRead, IsTerminal, Write};
-
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 
 use crate::catalog::Catalog;
 use crate::cli::{InstallArgs, SwitchArgs};
@@ -13,7 +11,9 @@ pub(crate) use crate::import::storage::{
     CatalogBuildMetadata, copy_to_catalog_temp, store_catalog_build,
 };
 use crate::paths::AppPaths;
-use crate::util::{alias_label, ensure_option_not_empty, short_hash};
+use crate::util::{
+    alias_label, ensure_option_not_empty, is_interactive, prompt_line, prompt_yes_no, short_hash,
+};
 
 pub(crate) fn install(paths: &AppPaths, args: InstallArgs) -> Result<()> {
     let InstallArgs {
@@ -122,16 +122,6 @@ fn resolve_install_version(
     prompt_install_version(downloaded.default_version())
 }
 
-fn is_interactive() -> bool {
-    if cfg!(test) {
-        return false;
-    }
-    if std::env::var_os("OBSVM_NONINTERACTIVE").is_some() {
-        return false;
-    }
-    io::stdin().is_terminal() && io::stdout().is_terminal()
-}
-
 fn prompt_install_version(default: String) -> Result<String> {
     if !is_interactive() {
         return Ok(default);
@@ -208,26 +198,6 @@ fn switch_or_prompt_after_install(
             Ok(())
         }
     }
-}
-
-fn prompt_yes_no(prompt: &str) -> Result<bool> {
-    let answer = prompt_line(prompt)?;
-    Ok(matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "y" | "yes"
-    ))
-}
-
-fn prompt_line(prompt: &str) -> Result<String> {
-    print!("{prompt}");
-    io::stdout().flush().context("failed to flush prompt")?;
-
-    let mut answer = String::new();
-    io::stdin()
-        .lock()
-        .read_line(&mut answer)
-        .context("failed to read prompt answer")?;
-    Ok(answer)
 }
 
 #[cfg(test)]
