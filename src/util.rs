@@ -1,4 +1,5 @@
-use std::fs::File;
+use std::collections::HashSet;
+use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -171,6 +172,46 @@ pub(crate) fn ensure_file_exists(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn ensure_option_not_empty(label: &str, value: Option<&str>) -> Result<()> {
+    if matches!(value, Some(value) if value.trim().is_empty()) {
+        bail!("{label} must not be empty");
+    }
+    Ok(())
+}
+
+pub(crate) fn alias_label(alias: Option<&str>) -> String {
+    alias
+        .map(|alias| format!("alias {alias}"))
+        .unwrap_or_else(|| "no alias".to_string())
+}
+
+pub(crate) fn unreferenced_files(
+    storage_dir: &Path,
+    referenced_files: &HashSet<String>,
+) -> Result<Vec<PathBuf>> {
+    if !storage_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let mut unreferenced = Vec::new();
+    for entry in fs::read_dir(storage_dir)
+        .with_context(|| format!("failed to read storage directory {}", storage_dir.display()))?
+    {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !referenced_files.contains(name) {
+            unreferenced.push(path);
+        }
+    }
+    Ok(unreferenced)
+}
+
 pub(crate) fn expand_tilde(path: PathBuf) -> PathBuf {
     let Some(raw) = path.to_str() else {
         return path;
@@ -245,6 +286,30 @@ mod tests {
     fn generated_ids_fall_back_when_version_sanitizes_empty() {
         assert_eq!(build_id("!!!", 1), "unknown-build.1");
         assert_eq!(appimage_id("!!!", 1), "unknown-installer.1");
+    }
+
+    #[test]
+    fn validates_optional_values() {
+        assert!(ensure_option_not_empty("alias", None).is_ok());
+        assert!(ensure_option_not_empty("alias", Some("stable")).is_ok());
+        assert!(ensure_option_not_empty("alias", Some(" ")).is_err());
+    }
+
+    #[test]
+    fn finds_unreferenced_regular_files() {
+        let temp = TempDir::new().unwrap();
+        let kept = temp.path().join("kept.asar");
+        let orphan = temp.path().join("orphan.asar");
+        let nested = temp.path().join("nested");
+        fs::write(&kept, b"kept").unwrap();
+        fs::write(&orphan, b"orphan").unwrap();
+        fs::create_dir(&nested).unwrap();
+
+        let referenced = HashSet::from(["kept.asar".to_string()]);
+        let mut unreferenced = unreferenced_files(temp.path(), &referenced).unwrap();
+        unreferenced.sort();
+
+        assert_eq!(unreferenced, vec![orphan]);
     }
 
     #[test]

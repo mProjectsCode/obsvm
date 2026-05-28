@@ -4,7 +4,7 @@ use crate::catalog::{AppImageCatalog, Catalog};
 use crate::cli::{TargetAddArgs, TargetCurrentArgs, TargetRemoveArgs};
 use crate::config::{Config, Target};
 use crate::paths::AppPaths;
-use crate::util::{expand_tilde, sha256_file, short_hash};
+use crate::util::{alias_label, expand_tilde, sha256_file, short_hash};
 
 pub(crate) fn targets_list(paths: &AppPaths) -> Result<()> {
     let config = Config::load(&paths.config_path)?;
@@ -91,11 +91,7 @@ pub(crate) fn target_current(paths: &AppPaths, args: TargetCurrentArgs) -> Resul
                 "{}: {} {} ({})",
                 target.name,
                 build.id,
-                build
-                    .alias
-                    .as_deref()
-                    .map(|alias| format!("alias {alias}"))
-                    .unwrap_or_else(|| "no alias".to_string()),
+                alias_label(build.alias.as_deref()),
                 short_hash(&sha256)
             ),
             None => println!("{}: unknown ({})", target.name, short_hash(&sha256)),

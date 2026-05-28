@@ -9,7 +9,7 @@ use crate::catalog::Catalog;
 use crate::cli::{InfoArgs, PruneArgs, RemoveArgs};
 use crate::config::Config;
 use crate::paths::AppPaths;
-use crate::util::{sha256_file, short_hash};
+use crate::util::{sha256_file, short_hash, unreferenced_files};
 
 pub(crate) fn list(paths: &AppPaths) -> Result<()> {
     let catalog = Catalog::load(&paths.catalog_path)?;
@@ -66,7 +66,7 @@ pub(crate) fn check(paths: &AppPaths) -> Result<()> {
         }
     }
 
-    for unreferenced in unreferenced_stored_files(paths, &referenced_files)? {
+    for unreferenced in unreferenced_files(&paths.builds_dir, &referenced_files)? {
         println!("unreferenced stored file: {}", unreferenced.display());
         issue_count += 1;
     }
@@ -118,8 +118,8 @@ pub(crate) fn prune(paths: &AppPaths, args: PruneArgs) -> Result<()> {
         return Ok(());
     }
 
-    let unreferenced_files = unreferenced_stored_files(paths, &referenced_files)?;
-    for path in &unreferenced_files {
+    let unreferenced = unreferenced_files(&paths.builds_dir, &referenced_files)?;
+    for path in &unreferenced {
         if args.dry_run {
             println!("would delete {}", path.display());
         } else {
@@ -128,7 +128,7 @@ pub(crate) fn prune(paths: &AppPaths, args: PruneArgs) -> Result<()> {
         }
     }
 
-    if unreferenced_files.is_empty() {
+    if unreferenced.is_empty() {
         println!("no unreferenced stored build files");
     }
 
@@ -228,31 +228,6 @@ fn referenced_files(catalog: &Catalog) -> HashSet<String> {
         .iter()
         .map(|build| build.stored_file.clone())
         .collect()
-}
-
-fn unreferenced_stored_files(
-    paths: &AppPaths,
-    referenced_files: &HashSet<String>,
-) -> Result<Vec<std::path::PathBuf>> {
-    if !paths.builds_dir.is_dir() {
-        return Ok(Vec::new());
-    }
-
-    let mut unreferenced = Vec::new();
-    for entry in fs::read_dir(&paths.builds_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !referenced_files.contains(name) {
-            unreferenced.push(path);
-        }
-    }
-    Ok(unreferenced)
 }
 
 #[cfg(test)]

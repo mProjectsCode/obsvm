@@ -13,7 +13,7 @@ pub(crate) use crate::import::storage::{
     CatalogBuildMetadata, copy_to_catalog_temp, store_catalog_build,
 };
 use crate::paths::AppPaths;
-use crate::util::short_hash;
+use crate::util::{alias_label, ensure_option_not_empty, short_hash};
 
 pub(crate) fn install(paths: &AppPaths, args: InstallArgs) -> Result<()> {
     let InstallArgs {
@@ -77,12 +77,8 @@ pub(crate) fn install(paths: &AppPaths, args: InstallArgs) -> Result<()> {
 }
 
 fn validate_install_request(version: Option<&str>, alias: Option<&str>) -> Result<()> {
-    if matches!(alias, Some(alias) if alias.trim().is_empty()) {
-        bail!("alias must not be empty");
-    }
-    if matches!(version, Some(version) if version.trim().is_empty()) {
-        bail!("version must not be empty");
-    }
+    ensure_option_not_empty("alias", alias)?;
+    ensure_option_not_empty("version", version)?;
     Ok(())
 }
 
@@ -113,12 +109,6 @@ fn update_existing_build_alias(
     catalog.ensure_alias_available(Some(&alias), Some(&catalog.builds[index].sha256))?;
     catalog.builds[index].alias = Some(alias);
     catalog.save(&paths.catalog_path)
-}
-
-fn alias_label(alias: Option<&str>) -> String {
-    alias
-        .map(|alias| format!("alias {alias}"))
-        .unwrap_or_else(|| "no alias".to_string())
 }
 
 fn resolve_install_version(

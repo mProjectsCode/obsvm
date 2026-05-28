@@ -16,7 +16,10 @@ use crate::cli::{
 };
 use crate::import::source::fetch_appimage_source;
 use crate::paths::AppPaths;
-use crate::util::{MAX_APPIMAGE_BYTES, appimage_id, copy_limited, sha256_file, short_hash};
+use crate::util::{
+    MAX_APPIMAGE_BYTES, alias_label, appimage_id, copy_limited, ensure_option_not_empty,
+    sha256_file, short_hash, unreferenced_files,
+};
 
 pub(crate) fn appimage_install(paths: &AppPaths, args: AppImageInstallArgs) -> Result<()> {
     let AppImageInstallArgs {
@@ -129,11 +132,7 @@ pub(crate) fn appimage_current(paths: &AppPaths) -> Result<()> {
     println!(
         "{} {} ({})",
         appimage.id,
-        appimage
-            .alias
-            .as_deref()
-            .map(|alias| format!("alias {alias}"))
-            .unwrap_or_else(|| "no alias".to_string()),
+        alias_label(appimage.alias.as_deref()),
         short_hash(&appimage.sha256)
     );
     println!("command: {}", paths.obsidian_command_path().display());
@@ -210,31 +209,14 @@ pub(crate) fn appimage_remove(paths: &AppPaths, args: AppImageRemoveArgs) -> Res
 
 pub(crate) fn appimage_prune(paths: &AppPaths, args: AppImagePruneArgs) -> Result<()> {
     let catalog = AppImageCatalog::load(&paths.appimage_catalog_path)?;
-    let referenced: HashSet<_> = catalog
-        .appimages
-        .iter()
-        .map(|appimage| appimage.stored_file.clone())
-        .collect();
+    let referenced = referenced_appimage_files(&catalog);
 
     if !paths.appimages_dir.is_dir() {
         println!("no stored installer files");
         return Ok(());
     }
 
-    let mut unreferenced = Vec::new();
-    for entry in fs::read_dir(&paths.appimages_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !referenced.contains(name) {
-            unreferenced.push(path);
-        }
-    }
+    let unreferenced = unreferenced_files(&paths.appimages_dir, &referenced)?;
 
     for path in &unreferenced {
         if args.dry_run {
@@ -253,11 +235,7 @@ pub(crate) fn appimage_prune(paths: &AppPaths, args: AppImagePruneArgs) -> Resul
 
 pub(crate) fn appimage_check(paths: &AppPaths) -> Result<usize> {
     let catalog = AppImageCatalog::load(&paths.appimage_catalog_path)?;
-    let referenced: HashSet<_> = catalog
-        .appimages
-        .iter()
-        .map(|appimage| appimage.stored_file.clone())
-        .collect();
+    let referenced = referenced_appimage_files(&catalog);
     let mut issue_count = 0;
 
     for appimage in &catalog.appimages {
@@ -272,7 +250,7 @@ pub(crate) fn appimage_check(paths: &AppPaths) -> Result<usize> {
         }
     }
 
-    for unreferenced in unreferenced_appimage_files(paths, &referenced)? {
+    for unreferenced in unreferenced_files(&paths.appimages_dir, &referenced)? {
         println!(
             "unreferenced stored installer file: {}",
             unreferenced.display()
@@ -390,12 +368,8 @@ struct AppImageMetadata {
 }
 
 fn validate_install_request(version: Option<&str>, alias: Option<&str>) -> Result<()> {
-    if matches!(alias, Some(alias) if alias.trim().is_empty()) {
-        bail!("alias must not be empty");
-    }
-    if matches!(version, Some(version) if version.trim().is_empty()) {
-        bail!("version must not be empty");
-    }
+    ensure_option_not_empty("alias", alias)?;
+    ensure_option_not_empty("version", version)?;
     Ok(())
 }
 
@@ -630,29 +604,12 @@ fn use_or_prompt_after_install(
     Ok(())
 }
 
-fn unreferenced_appimage_files(
-    paths: &AppPaths,
-    referenced_files: &HashSet<String>,
-) -> Result<Vec<std::path::PathBuf>> {
-    if !paths.appimages_dir.is_dir() {
-        return Ok(Vec::new());
-    }
-
-    let mut unreferenced = Vec::new();
-    for entry in fs::read_dir(&paths.appimages_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !referenced_files.contains(name) {
-            unreferenced.push(path);
-        }
-    }
-    Ok(unreferenced)
+fn referenced_appimage_files(catalog: &AppImageCatalog) -> HashSet<String> {
+    catalog
+        .appimages
+        .iter()
+        .map(|appimage| appimage.stored_file.clone())
+        .collect()
 }
 
 fn prompt_yes_no(prompt: &str) -> Result<bool> {
@@ -668,12 +625,6 @@ fn prompt_yes_no(prompt: &str) -> Result<bool> {
         answer.trim().to_ascii_lowercase().as_str(),
         "y" | "yes"
     ))
-}
-
-fn alias_label(alias: Option<&str>) -> String {
-    alias
-        .map(|alias| format!("alias {alias}"))
-        .unwrap_or_else(|| "no alias".to_string())
 }
 
 #[cfg(test)]
