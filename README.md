@@ -9,6 +9,10 @@ cataloged `.asar` over the active `obsidian-*.asar` file in each target folder.
 Installers are cataloged separately and the active installer controls the
 managed `obsidian` command.
 
+## Notice
+
+Vibe coded, so use at your own risk.
+
 ## Installation
 
 Requirements:
