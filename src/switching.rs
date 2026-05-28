@@ -3,17 +3,16 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use chrono::Utc;
 use tempfile::NamedTempFile;
 
-use crate::catalog::{BuildRecord, Catalog};
+use crate::catalog::Catalog;
 use crate::cli::SwitchArgs;
 use crate::config::{Config, Target};
-use crate::import::{copy_to_catalog_temp, persist_catalog_file};
+use crate::import::{CatalogBuildMetadata, copy_to_catalog_temp, store_catalog_build};
 use crate::paths::AppPaths;
 use crate::util::{
-    MAX_ASAR_BYTES, build_id, copy_limited, ensure_file_exists, infer_version_from_path,
-    sha256_file, short_hash,
+    MAX_ASAR_BYTES, copy_limited, ensure_file_exists, infer_version_from_path, sha256_file,
+    version_is_older,
 };
 
 pub(crate) fn switch(paths: &AppPaths, args: SwitchArgs) -> Result<()> {
@@ -23,16 +22,34 @@ pub(crate) fn switch(paths: &AppPaths, args: SwitchArgs) -> Result<()> {
     let build = catalog.by_selector(&args.selector)?.clone();
     let source = paths.builds_dir.join(&build.stored_file);
     ensure_file_exists(&source)?;
+    warn_if_older_than_active_appimage(paths, &build.version);
 
     for target in targets {
         if catalog_unknown_active(paths, &mut catalog, &target)? {
             catalog.save(&paths.catalog_path)?;
         }
-        switch_target(&source, &build.sha256, &target)?;
+        switch_target(&source, &build.sha256, &build.version, &target)?;
         println!("switched {} to {}", target.name, build.id);
     }
 
     catalog.save(&paths.catalog_path)
+}
+
+fn warn_if_older_than_active_appimage(paths: &AppPaths, asar_version: &str) {
+    if let Some(message) = older_than_active_appimage_warning(paths, asar_version) {
+        eprintln!("{message}");
+    }
+}
+
+fn older_than_active_appimage_warning(paths: &AppPaths, asar_version: &str) -> Option<String> {
+    let appimage_version = crate::commands::active_appimage_version(paths)?;
+    if version_is_older(asar_version, &appimage_version) {
+        Some(format!(
+            "warning: selected .asar version {asar_version} is older than active AppImage version {appimage_version}"
+        ))
+    } else {
+        None
+    }
 }
 
 fn catalog_unknown_active(
@@ -40,54 +57,54 @@ fn catalog_unknown_active(
     catalog: &mut Catalog,
     target: &Target,
 ) -> Result<bool> {
-    if !target.path.exists() {
+    let active_path = match target.active_asar_path() {
+        Ok(path) => path,
+        Err(_) if !target.path.exists() => return Ok(false),
+        Err(error) => return Err(error),
+    };
+
+    if !active_path.exists() {
         return Ok(false);
     }
 
-    let prepared = copy_to_catalog_temp(paths, &target.path)?;
+    let prepared = copy_to_catalog_temp(paths, &active_path)?;
     if catalog.by_hash(&prepared.sha256).is_some() {
         return Ok(false);
     }
 
-    let version = infer_version_from_path(&target.path).unwrap_or_else(|| "unknown".to_string());
-    let sequence = catalog.next_sequence(&version);
-    let id = build_id(&version, sequence);
-    catalog.ensure_id_available(&id)?;
-
-    let stored_file = format!("{id}-{}.asar", short_hash(&prepared.sha256));
-    let stored_path = paths.builds_dir.join(&stored_file);
-    let sha256 = prepared.sha256.clone();
-    let size = prepared.size;
-    persist_catalog_file(prepared, &stored_path)?;
-
-    let original_filename = target
-        .path
+    let version = infer_version_from_path(&active_path).unwrap_or_else(|| "unknown".to_string());
+    let original_filename = active_path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("active.asar")
         .to_string();
-
-    catalog.builds.push(BuildRecord {
-        id: id.clone(),
-        alias: None,
-        version,
-        sequence,
-        timestamp: Utc::now(),
-        source: format!("recovered from target '{}'", target.name),
-        original_filename,
-        sha256,
-        size,
-        stored_file,
-    });
+    let record = store_catalog_build(
+        paths,
+        catalog,
+        prepared,
+        CatalogBuildMetadata {
+            alias: None,
+            version,
+            source: format!("recovered from target '{}'", target.name),
+            original_filename,
+        },
+    )?;
     println!(
         "preserved unknown active build from {} as {}",
-        target.name, id
+        target.name, record.id
     );
     Ok(true)
 }
 
-fn switch_target(source: &Path, expected_sha256: &str, target: &Target) -> Result<()> {
-    let parent = target.path.parent().unwrap_or_else(|| Path::new("."));
+fn switch_target(
+    source: &Path,
+    expected_sha256: &str,
+    build_version: &str,
+    target: &Target,
+) -> Result<()> {
+    let active_path = target.active_asar_path()?;
+    let destination_path = target.versioned_asar_path(build_version)?;
+    let parent = destination_path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).with_context(|| format!("failed to create {}", parent.display()))?;
 
     let mut input =
@@ -110,13 +127,23 @@ fn switch_target(source: &Path, expected_sha256: &str, target: &Target) -> Resul
         bail!("copied file hash did not match expected build hash");
     }
 
-    temp.persist(&target.path).map(|_| ()).map_err(|error| {
-        anyhow!(
-            "failed to replace {}: {}",
-            target.path.display(),
-            error.error
-        )
-    })
+    temp.persist(&destination_path)
+        .map(|_| ())
+        .map_err(|error| {
+            anyhow!(
+                "failed to replace {}: {}",
+                destination_path.display(),
+                error.error
+            )
+        })?;
+
+    if active_path != destination_path {
+        fs::remove_file(&active_path).with_context(|| {
+            format!("failed to remove old active file {}", active_path.display())
+        })?;
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -124,9 +151,11 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
+    use chrono::Utc;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::catalog::{AppImageCatalog, AppImageRecord};
     use crate::cli::{InstallArgs, TargetAddArgs};
     use crate::commands::targets_add;
     use crate::import::install;
@@ -145,12 +174,35 @@ mod tests {
         fs::write(path, bytes).unwrap();
     }
 
+    fn write_active_appimage(paths: &AppPaths, version: &str) {
+        let id = format!("{version}-appimage.1");
+        AppImageCatalog {
+            appimages: vec![AppImageRecord {
+                id: id.clone(),
+                alias: None,
+                version: version.to_string(),
+                sequence: 1,
+                timestamp: Utc::now(),
+                source: "source".to_string(),
+                original_filename: format!("Obsidian-{version}.AppImage"),
+                sha256: "hash".to_string(),
+                size: 1,
+                stored_file: "stored.AppImage".to_string(),
+            }],
+            active_id: Some(id),
+        }
+        .save(&paths.appimage_catalog_path)
+        .unwrap();
+    }
+
     #[test]
     fn switches_local_asar_to_configured_target() {
         let (temp, paths) = paths();
         let source = temp.path().join("obsidian-1.2.3.asar");
-        let target = temp.path().join("target").join("obsidian-1.2.3.asar");
+        let target_dir = temp.path().join("target");
+        let target = target_dir.join("obsidian-1.2.3.asar");
         write_file(&source, b"alpha");
+        write_file(&target, b"old");
 
         install(
             &paths,
@@ -165,7 +217,7 @@ mod tests {
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
-                active_asar_path: target.clone(),
+                path: target_dir,
             },
         )
         .unwrap();
@@ -183,10 +235,107 @@ mod tests {
     }
 
     #[test]
+    fn switch_names_target_asar_after_build_version() {
+        let (temp, paths) = paths();
+        let source = temp.path().join("obsidian-1.2.4.asar");
+        let target_dir = temp.path().join("target");
+        let old_target = target_dir.join("obsidian-1.2.3.asar");
+        let new_target = target_dir.join("obsidian-1.2.4.asar");
+        write_file(&source, b"new");
+        write_file(&old_target, b"old");
+
+        install(
+            &paths,
+            InstallArgs {
+                source: source.display().to_string(),
+                version: None,
+                alias: Some("new".to_string()),
+            },
+        )
+        .unwrap();
+        targets_add(
+            &paths,
+            TargetAddArgs {
+                name: "linux".to_string(),
+                path: target_dir,
+            },
+        )
+        .unwrap();
+        switch(
+            &paths,
+            SwitchArgs {
+                selector: "new".to_string(),
+                target: Some("linux".to_string()),
+                all_targets: false,
+            },
+        )
+        .unwrap();
+
+        assert!(!old_target.exists());
+        assert_eq!(fs::read(new_target).unwrap(), b"new");
+    }
+
+    #[test]
+    fn switch_rejects_legacy_file_target_with_wrong_version_name() {
+        let (temp, paths) = paths();
+        let source = temp.path().join("obsidian-1.2.4.asar");
+        let target = temp.path().join("target").join("obsidian-1.2.3.asar");
+        write_file(&source, b"new");
+        write_file(&target, b"old");
+
+        install(
+            &paths,
+            InstallArgs {
+                source: source.display().to_string(),
+                version: None,
+                alias: Some("new".to_string()),
+            },
+        )
+        .unwrap();
+        targets_add(
+            &paths,
+            TargetAddArgs {
+                name: "linux".to_string(),
+                path: target,
+            },
+        )
+        .unwrap();
+
+        let error = switch(
+            &paths,
+            SwitchArgs {
+                selector: "new".to_string(),
+                target: Some("linux".to_string()),
+                all_targets: false,
+            },
+        )
+        .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("must be installed as obsidian-1.2.4.asar")
+        );
+    }
+
+    #[test]
+    fn warns_when_asar_is_older_than_active_appimage() {
+        let (_temp, paths) = paths();
+        write_active_appimage(&paths, "1.2.4");
+
+        let warning = older_than_active_appimage_warning(&paths, "1.2.3").unwrap();
+
+        assert!(warning.contains(".asar version 1.2.3 is older"));
+        assert!(older_than_active_appimage_warning(&paths, "1.2.4").is_none());
+        assert!(older_than_active_appimage_warning(&paths, "unknown").is_none());
+    }
+
+    #[test]
     fn preserves_unknown_active_before_switching() {
         let (temp, paths) = paths();
         let source = temp.path().join("obsidian-1.2.3.asar");
-        let target = temp.path().join("target").join("obsidian-1.2.3.asar");
+        let target_dir = temp.path().join("target");
+        let target = target_dir.join("obsidian-1.2.3.asar");
         write_file(&source, b"new");
         write_file(&target, b"existing");
 
@@ -203,7 +352,7 @@ mod tests {
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
-                active_asar_path: target,
+                path: target_dir,
             },
         )
         .unwrap();
@@ -231,7 +380,8 @@ mod tests {
     fn switch_does_not_reuse_stale_deterministic_temp_file() {
         let (temp, paths) = paths();
         let source = temp.path().join("obsidian-1.2.3.asar");
-        let target = temp.path().join("target").join("obsidian-1.2.3.asar");
+        let target_dir = temp.path().join("target");
+        let target = target_dir.join("obsidian-1.2.3.asar");
         let stale_temp = target.with_extension("asar.tmp");
         write_file(&source, b"new");
         write_file(&target, b"old");
@@ -250,7 +400,7 @@ mod tests {
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
-                active_asar_path: target.clone(),
+                path: target_dir,
             },
         )
         .unwrap();
@@ -272,7 +422,8 @@ mod tests {
     fn preserves_unknown_active_even_if_replacement_fails() {
         let (temp, paths) = paths();
         let source = temp.path().join("obsidian-1.2.3.asar");
-        let target = temp.path().join("target").join("obsidian-1.2.3.asar");
+        let target_dir = temp.path().join("target");
+        let target = target_dir.join("obsidian-1.2.3.asar");
         write_file(&source, b"new");
         write_file(&target, b"existing");
 
@@ -289,7 +440,7 @@ mod tests {
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
-                active_asar_path: target,
+                path: target_dir,
             },
         )
         .unwrap();

@@ -35,6 +35,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         command: AliasCommand,
     },
+    /// Manage Obsidian AppImage installer versions.
+    Appimage {
+        #[command(subcommand)]
+        command: AppImageCommand,
+    },
     /// Show metadata for one build.
     Info(InfoArgs),
 }
@@ -133,12 +138,73 @@ pub(crate) struct AliasClearArgs {
 pub(crate) struct TargetAddArgs {
     /// Name used by switch/current commands.
     pub(crate) name: String,
-    /// Full path to Obsidian's active obsidian-*.asar file.
-    pub(crate) active_asar_path: PathBuf,
+    /// Folder containing Obsidian's active obsidian-*.asar file.
+    pub(crate) path: PathBuf,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct TargetRemoveArgs {
     /// Target name to remove.
     pub(crate) name: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AppImageCommand {
+    /// Download or import an AppImage into the installer catalog.
+    Install(AppImageInstallArgs),
+    /// Show all cataloged AppImages.
+    List,
+    /// Make a cataloged AppImage the active obsidian command.
+    Use(AppImageUseArgs),
+    /// Show the active AppImage.
+    Current,
+    /// Show metadata for one AppImage.
+    Info(AppImageInfoArgs),
+    /// Remove a cataloged AppImage and its stored file.
+    Remove(AppImageRemoveArgs),
+    /// Delete stored AppImage files that are not referenced by the catalog.
+    Prune(AppImagePruneArgs),
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AppImageInstallArgs {
+    /// Local .AppImage path, direct URL, Obsidian release tag, or Obsidian release URL.
+    pub(crate) source: String,
+    /// Override the version inferred from the source filename.
+    #[arg(long)]
+    pub(crate) version: Option<String>,
+    /// Optional human-readable lookup alias.
+    #[arg(long)]
+    pub(crate) alias: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AppImageUseArgs {
+    /// AppImage ID or alias.
+    pub(crate) selector: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AppImageInfoArgs {
+    /// AppImage ID or alias.
+    pub(crate) selector: String,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AppImageRemoveArgs {
+    /// AppImage ID or alias.
+    pub(crate) selector: String,
+    /// Remove the catalog entry even if the AppImage is active.
+    #[arg(long)]
+    pub(crate) force: bool,
+    /// Leave the stored .AppImage file on disk.
+    #[arg(long)]
+    pub(crate) keep_file: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct AppImagePruneArgs {
+    /// Show what would be deleted without deleting files.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
 }

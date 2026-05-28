@@ -10,7 +10,7 @@ mod util;
 use anyhow::Result;
 use clap::Parser;
 
-use crate::cli::{AliasCommand, Cli, Command, TargetCommand};
+use crate::cli::{AliasCommand, AppImageCommand, Cli, Command, TargetCommand};
 use crate::paths::AppPaths;
 
 fn main() {
@@ -41,6 +41,15 @@ fn run() -> Result<()> {
             AliasCommand::List => commands::alias_list(&paths),
             AliasCommand::Set(args) => commands::alias_set(&paths, args),
             AliasCommand::Clear(args) => commands::alias_clear(&paths, args),
+        },
+        Command::Appimage { command } => match command {
+            AppImageCommand::Install(args) => commands::appimage_install(&paths, args),
+            AppImageCommand::List => commands::appimage_list(&paths),
+            AppImageCommand::Use(args) => commands::appimage_use(&paths, args),
+            AppImageCommand::Current => commands::appimage_current(&paths),
+            AppImageCommand::Info(args) => commands::appimage_info(&paths, args),
+            AppImageCommand::Remove(args) => commands::appimage_remove(&paths, args),
+            AppImageCommand::Prune(args) => commands::appimage_prune(&paths, args),
         },
         Command::Info(args) => commands::info(&paths, args),
     }

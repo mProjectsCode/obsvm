@@ -3,10 +3,12 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use semver::Version;
 use sha2::{Digest, Sha256};
 
 pub(crate) const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 pub(crate) const MAX_ASAR_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const MAX_APPIMAGE_BYTES: u64 = 512 * 1024 * 1024;
 
 pub(crate) fn copy_limited<R, W>(
     mut reader: R,
@@ -67,13 +69,16 @@ pub(crate) fn infer_version_from_path(path: &Path) -> Option<String> {
 
 pub(crate) fn infer_version(filename: &str) -> Option<String> {
     let mut name = filename.to_string();
-    for suffix in [".gz", ".asar"] {
+    for suffix in [".gz", ".asar", ".AppImage"] {
         if let Some(stripped) = name.strip_suffix(suffix) {
             name = stripped.to_string();
         }
     }
 
-    let normalized = name.strip_prefix("obsidian-").unwrap_or(&name);
+    let normalized = name
+        .strip_prefix("obsidian-")
+        .or_else(|| name.strip_prefix("Obsidian-"))
+        .unwrap_or(&name);
     if normalized.is_empty() {
         None
     } else if normalized
@@ -93,7 +98,48 @@ pub(crate) fn build_id(version: &str, sequence: u32) -> String {
     } else {
         &version
     };
-    format!("{version}-alpha.{sequence}")
+    format!("{version}-build.{sequence}")
+}
+
+pub(crate) fn appimage_id(version: &str, sequence: u32) -> String {
+    let version = sanitize_file_component(version);
+    let version = if version.is_empty() {
+        "unknown"
+    } else {
+        &version
+    };
+    format!("{version}-appimage.{sequence}")
+}
+
+pub(crate) fn parse_version_for_compare(version: &str) -> Option<Version> {
+    let normalized = version
+        .trim()
+        .strip_prefix('v')
+        .or_else(|| version.trim().strip_prefix('V'))
+        .unwrap_or_else(|| version.trim());
+    if normalized.is_empty() || normalized == "unknown" {
+        return None;
+    }
+
+    Version::parse(normalized).ok().or_else(|| {
+        let core = normalized.split(['-', '+']).next().unwrap_or(normalized);
+        let parts: Vec<_> = core.split('.').collect();
+        match parts.as_slice() {
+            [major] => Version::parse(&format!("{major}.0.0")).ok(),
+            [major, minor] => Version::parse(&format!("{major}.{minor}.0")).ok(),
+            _ => None,
+        }
+    })
+}
+
+pub(crate) fn version_is_older(left: &str, right: &str) -> bool {
+    let Some(left) = parse_version_for_compare(left) else {
+        return false;
+    };
+    let Some(right) = parse_version_for_compare(right) else {
+        return false;
+    };
+    left < right
 }
 
 pub(crate) fn short_hash(sha256: &str) -> String {
@@ -121,17 +167,6 @@ pub(crate) fn is_url(source: &str) -> bool {
 pub(crate) fn ensure_file_exists(path: &Path) -> Result<()> {
     if !path.is_file() {
         bail!("file does not exist: {}", path.display());
-    }
-    Ok(())
-}
-
-pub(crate) fn ensure_asar_path(path: &Path) -> Result<()> {
-    let filename = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    if !filename.ends_with(".asar") {
-        bail!("target path must end with .asar: {}", path.display());
     }
     Ok(())
 }
@@ -179,6 +214,10 @@ mod tests {
             infer_version("obsidian-1.8.10-alpha.asar").as_deref(),
             Some("1.8.10-alpha")
         );
+        assert_eq!(
+            infer_version("Obsidian-1.8.10.AppImage").as_deref(),
+            Some("1.8.10")
+        );
         assert_eq!(infer_version("notes.asar"), None);
     }
 
@@ -204,6 +243,15 @@ mod tests {
 
     #[test]
     fn generated_ids_fall_back_when_version_sanitizes_empty() {
-        assert_eq!(build_id("!!!", 1), "unknown-alpha.1");
+        assert_eq!(build_id("!!!", 1), "unknown-build.1");
+        assert_eq!(appimage_id("!!!", 1), "unknown-appimage.1");
+    }
+
+    #[test]
+    fn compares_tolerant_versions() {
+        assert!(version_is_older("1.2.3", "1.2.4"));
+        assert!(version_is_older("v1.2", "1.2.1"));
+        assert!(!version_is_older("unknown", "1.2.4"));
+        assert!(!version_is_older("1.2.4", "1.2.4"));
     }
 }
