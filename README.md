@@ -51,9 +51,7 @@ obsvm target add linux ~/.config/obsidian
 obsvm target add windows-wsl /mnt/c/Users/<user>/AppData/Roaming/obsidian
 ```
 
-Each target folder must contain exactly one `obsidian-*.asar` file. Existing
-configs that point directly at an `.asar` file are still supported only when the
-configured filename already matches the version being switched to.
+Each target path must be a folder containing exactly one `obsidian-*.asar` file.
 
 Install a build from a local file, direct asset URL, Obsidian release tag, or
 Obsidian release page URL:

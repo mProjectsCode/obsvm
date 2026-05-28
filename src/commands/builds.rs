@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 
@@ -14,7 +14,7 @@ use crate::util::{sha256_file, short_hash, unreferenced_files};
 pub(crate) fn list(paths: &AppPaths) -> Result<()> {
     let catalog = Catalog::load(&paths.catalog_path)?;
     let config = Config::load(&paths.config_path)?;
-    let active_hashes = active_hashes(&config);
+    let active_targets = active_targets_by_hash(&config);
 
     if catalog.builds.is_empty() {
         println!("no builds cataloged");
@@ -22,17 +22,16 @@ pub(crate) fn list(paths: &AppPaths) -> Result<()> {
     }
 
     println!(
-        "{:<24} {:<18} {:<12} {:<19} {:<12} {:<8} source",
+        "{:<24} {:<18} {:<12} {:<19} {:<12} {:<18} source",
         "id", "alias", "version", "downloaded", "hash", "active"
     );
     for build in &catalog.builds {
-        let active = if active_hashes.contains(&build.sha256) {
-            "yes"
-        } else {
-            ""
-        };
+        let active = active_targets
+            .get(&build.sha256)
+            .map(|targets| targets.join(","))
+            .unwrap_or_default();
         println!(
-            "{:<24} {:<18} {:<12} {:<19} {:<12} {:<8} {}",
+            "{:<24} {:<18} {:<12} {:<19} {:<12} {:<18} {}",
             build.id,
             build.alias.as_deref().unwrap_or("-"),
             build.version,
@@ -199,15 +198,22 @@ pub(crate) fn info(paths: &AppPaths, args: InfoArgs) -> Result<()> {
     Ok(())
 }
 
-fn active_hashes(config: &Config) -> HashSet<String> {
-    config
-        .targets
-        .iter()
-        .filter_map(|target| {
-            let active_path = target.active_asar_path().ok()?;
-            sha256_file(&active_path).ok()
-        })
-        .collect()
+fn active_targets_by_hash(config: &Config) -> HashMap<String, Vec<String>> {
+    let mut active_targets = HashMap::new();
+    for target in &config.targets {
+        let Some(sha256) = target
+            .active_asar_path()
+            .ok()
+            .and_then(|active_path| sha256_file(&active_path).ok())
+        else {
+            continue;
+        };
+        active_targets
+            .entry(sha256)
+            .or_insert_with(Vec::new)
+            .push(target.name.clone());
+    }
+    active_targets
 }
 
 fn active_target_names(config: &Config, sha256: &str) -> Vec<String> {

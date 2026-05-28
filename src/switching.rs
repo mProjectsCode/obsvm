@@ -282,47 +282,21 @@ mod tests {
     }
 
     #[test]
-    fn switch_rejects_legacy_file_target_with_wrong_version_name() -> Result<()> {
+    fn target_add_rejects_direct_asar_targets() -> Result<()> {
         let (temp, paths) = paths()?;
-        let source = temp.path().join("obsidian-1.2.4.asar");
         let target = temp.path().join("target").join("obsidian-1.2.3.asar");
-        write_file(&source, b"new")?;
         write_file(&target, b"old")?;
 
-        install(
-            &paths,
-            InstallArgs {
-                source: source.display().to_string(),
-                version: None,
-                alias: Some("new".to_string()),
-                use_after_add: false,
-                target: None,
-                all_targets: false,
-            },
-        )?;
-        targets_add(
+        let error = targets_add(
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
                 path: target,
             },
-        )?;
-
-        let error = switch(
-            &paths,
-            SwitchArgs {
-                selector: "new".to_string(),
-                target: Some("linux".to_string()),
-                all_targets: false,
-            },
         )
         .unwrap_err();
 
-        assert!(
-            error
-                .to_string()
-                .contains("must be installed as obsidian-1.2.4.asar")
-        );
+        assert!(error.to_string().contains("target path must be a folder"));
         Ok(())
     }
 

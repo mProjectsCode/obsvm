@@ -20,35 +20,12 @@ pub(crate) struct Target {
 
 impl Target {
     pub(crate) fn active_asar_path(&self) -> Result<PathBuf> {
-        if is_asar_path(&self.path) {
-            return Ok(self.path.clone());
-        }
-
         ensure_target_folder(&self.path)?;
         active_asar_in_folder(&self.path)
     }
 
     pub(crate) fn versioned_asar_path(&self, version: &str) -> Result<PathBuf> {
         let filename = versioned_asar_filename(version)?;
-        if is_asar_path(&self.path) {
-            let configured_filename = self
-                .path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default();
-            if configured_filename == filename {
-                return Ok(self.path.clone());
-            }
-
-            bail!(
-                "target {} points at {}; build version {} must be installed as {}; re-add the target as a folder",
-                self.name,
-                self.path.display(),
-                version,
-                filename
-            );
-        }
-
         ensure_target_folder(&self.path)?;
         Ok(self.path.join(filename))
     }
@@ -59,10 +36,7 @@ fn ensure_target_folder(path: &Path) -> Result<()> {
         bail!("target folder does not exist: {}", path.display());
     }
     if !path.is_dir() {
-        bail!(
-            "target path must be a folder or .asar file: {}",
-            path.display()
-        );
+        bail!("target path must be a folder: {}", path.display());
     }
     Ok(())
 }
@@ -96,12 +70,6 @@ fn active_asar_in_folder(folder: &Path) -> Result<PathBuf> {
             folder.display()
         ),
     }
-}
-
-fn is_asar_path(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|filename| filename.ends_with(".asar"))
 }
 
 fn versioned_asar_filename(version: &str) -> Result<String> {
@@ -216,14 +184,23 @@ mod tests {
     }
 
     #[test]
-    fn preserves_legacy_file_targets() -> Result<()> {
-        let path = PathBuf::from("/tmp/obsidian-1.2.3.asar");
+    fn rejects_file_targets() -> Result<()> {
+        let temp = TempDir::new()?;
+        let path = temp.path().join("obsidian-1.2.3.asar");
+        fs::write(&path, b"asar")?;
+
         let target = Target {
             name: "linux".to_string(),
-            path: path.clone(),
+            path,
         };
 
-        assert_eq!(target.active_asar_path()?, path);
+        assert!(
+            target
+                .active_asar_path()
+                .unwrap_err()
+                .to_string()
+                .contains("target path must be a folder")
+        );
         Ok(())
     }
 
@@ -240,23 +217,6 @@ mod tests {
         assert_eq!(
             target.versioned_asar_path("1.2.4")?,
             temp.path().join("obsidian-1.2.4.asar")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn rejects_legacy_file_targets_that_do_not_match_build_version() -> Result<()> {
-        let target = Target {
-            name: "linux".to_string(),
-            path: PathBuf::from("/tmp/obsidian-1.2.3.asar"),
-        };
-
-        assert!(
-            target
-                .versioned_asar_path("1.2.4")
-                .unwrap_err()
-                .to_string()
-                .contains("must be installed as obsidian-1.2.4.asar")
         );
         Ok(())
     }

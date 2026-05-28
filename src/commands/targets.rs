@@ -14,8 +14,7 @@ pub(crate) fn targets_list(paths: &AppPaths) -> Result<()> {
     }
 
     let catalog = Catalog::load(&paths.catalog_path)?;
-    let installer = active_installer_label(paths)?;
-    print_targets(&config.targets, &catalog, &installer)?;
+    print_targets(&config.targets, &catalog)?;
     Ok(())
 }
 
@@ -108,17 +107,16 @@ pub(crate) fn status(paths: &AppPaths) -> Result<()> {
         return Ok(());
     }
 
-    print_targets(&config.targets, &catalog, &installer)
+    print_targets(&config.targets, &catalog)
 }
 
-fn print_targets(targets: &[Target], catalog: &Catalog, installer: &str) -> Result<()> {
-    println!("{:<18} {:<24} {:<26} path", "name", "build", "installer");
+fn print_targets(targets: &[Target], catalog: &Catalog) -> Result<()> {
+    println!("{:<18} {:<24} path", "name", "build");
     for target in targets {
         println!(
-            "{:<18} {:<24} {:<26} {}",
+            "{:<18} {:<24} {}",
             target.name,
             target_build_label(target, catalog)?,
-            installer,
             target.path.display()
         );
     }
