@@ -1,13 +1,12 @@
 # obsvm
 
 `obsvm` is a small Rust CLI for managing downloaded Obsidian `obsidian-*.asar`
-builds and Linux installer versions.
+builds and Linux AppImage installers.
 
-It stores downloaded builds in `~/.local/share/obsvm`, stores configured install
+By default it stores catalogs and files under `~/.local/share/obsvm`, keeps
 targets in `~/.config/obsvm/config.toml`, and switches versions by copying a
-cataloged `.asar` over the active `obsidian-*.asar` file in each target folder.
-Installers are cataloged separately and the active installer controls the
-managed `obsidian` command.
+cataloged `.asar` into each target folder. Installers are cataloged separately,
+and the active installer is linked as `~/.local/bin/obsidian`.
 
 ## Notice
 
@@ -48,7 +47,8 @@ obsvm --help
 
 ## Basic usage
 
-Add one or more install targets:
+Add one or more install targets (each target is a folder containing exactly one
+`obsidian-*.asar` file):
 
 ```sh
 obsvm target add linux ~/.config/obsidian
@@ -57,8 +57,8 @@ obsvm target add windows-wsl /mnt/c/Users/<user>/AppData/Roaming/obsidian
 
 Each target path must be a folder containing exactly one `obsidian-*.asar` file.
 
-Install a build from a local file, direct asset URL, Obsidian release tag, or
-Obsidian release page URL:
+Add a build from a local file, direct URL, Obsidian release tag, or release page
+URL (tags and URLs resolve from `obsidianmd/obsidian-releases`):
 
 ```sh
 obsvm build add ~/Downloads/obsidian-1.8.10.asar.gz --alias latest
@@ -68,28 +68,22 @@ obsvm build add 'https://github.com/obsidianmd/obsidian-releases/releases/tag/v1
 obsvm build add v1.12.8 --use --target linux
 ```
 
-Release tags and release page URLs are resolved from
-`obsidianmd/obsidian-releases`; the release must contain exactly one `.asar` or
-`.asar.gz` asset. Bare versions such as `1.12.7` are treated as `v1.12.7`.
-
 Install and activate an installer independently from the `.asar` build:
 
 ```sh
 obsvm installer add ~/Downloads/Obsidian-1.8.10.AppImage --alias stable-installer
 obsvm installer add v1.12.7
-obsvm installer add 'https://discord.com/api/download/Obsidian-1.12.7.AppImage'
 obsvm installer use stable-installer
 obsvm installer add v1.12.8 --use
 ```
 
-Installer release tags and release page URLs also resolve from
-`obsidianmd/obsidian-releases`; when a release contains multiple `.AppImage`
-assets, `obsvm` selects the one matching the host CPU architecture. The active
-installer is linked through `~/.local/share/obsvm/current` and registered as
-`~/.local/bin/obsidian`. If that command already exists and is not managed by
-`obsvm`, activation fails instead of overwriting it.
+Installer tags and release page URLs also resolve from
+`obsidianmd/obsidian-releases`. If a release has multiple `.AppImage` assets,
+`obsvm` selects the one matching the host CPU architecture. If the `obsidian`
+command already exists and is not managed by `obsvm`, activation fails instead
+of overwriting it.
 
-List and inspect builds:
+List and inspect state:
 
 ```sh
 obsvm status
@@ -133,40 +127,20 @@ obsvm installer delete stable-installer
 obsvm installer prune --dry-run
 ```
 
-`build delete` deletes the catalog entry and its stored `.asar` file by default.
-It refuses to remove a build that is currently active at a configured target
-unless `--force` is passed. `target remove` only removes an install target; it
-does not delete a cataloged build.
-`installer delete` follows the same pattern for the active installer and
-requires `--force` before removing it.
+`build delete` removes the catalog entry and stored `.asar` by default, and it
+refuses to remove a build that is active at a target unless `--force` is used. 
+`installer delete` works the same way for installers. `target remove` only removes
+the target configuration.
 
-## Duplicate versions
+## Notes
 
-Version numbers are not treated as unique. Every distinct file is identified by
-its SHA-256 hash and receives a sequence ID such as `1.8.10-build.1`,
-`1.8.10-build.2`, or `unknown-build.1`.
+Version numbers are not unique; builds/installers are identified by SHA-256 and
+get IDs like `1.8.10-build.1` or `1.8.10-installer.1`. If the active `.asar` in a
+target is not in the catalog, `obsvm build use` preserves it first.
 
-If the active Obsidian `.asar` in a target folder is not already cataloged,
-`obsvm build use` preserves it in the catalog before replacing it.
-Switched builds are written as `obsidian-VERSION.asar`, using the cataloged
-version of the selected build. Builds with an unknown version are not switched
-to folder targets because there is no accurate versioned filename to use.
-If an active installer exists and the selected `.asar` version is older than the
-installer version, `obsvm build use` prints a warning but still switches. The
-installer determines the Electron/installer version; the `.asar` determines the
-Obsidian app version.
+Interactive `build add` prompts for the version and offers to switch targets.
+Use `--use` to activate immediately without prompts. Downloads are limited to
+512 MiB compressed, cataloged `.asar` files to 1 GiB, and cataloged installers
+to 512 MiB.
 
-When run interactively, `obsvm build add` asks for the version, defaulting to the
-version inferred from the filename or GitHub release tag. GitHub release
-installs automatically use that version as the alias unless `--alias` is passed.
-After an install, `obsvm` asks whether to switch the configured target
-immediately. If multiple targets are configured, it asks whether to switch all
-of them. Pass `--use` to `build add` or `installer add` to activate the added
-artifact without an interactive prompt.
-
-Downloads are streamed to disk with a 512 MiB compressed limit. Cataloged
-`.asar` files are capped at 1 GiB after decompression, and cataloged installers
-are capped at 512 MiB.
-
-For testing or portable use, set `OBSVM_HOME` to keep catalog, config, and builds
-under a single directory.
+Set `OBSVM_HOME` to keep catalog, config, and storage under a single directory.
