@@ -108,7 +108,7 @@ pub(crate) fn appimage_id(version: &str, sequence: u32) -> String {
     } else {
         &version
     };
-    format!("{version}-appimage.{sequence}")
+    format!("{version}-installer.{sequence}")
 }
 
 pub(crate) fn parse_version_for_compare(version: &str) -> Option<Version> {
@@ -244,7 +244,7 @@ mod tests {
     #[test]
     fn generated_ids_fall_back_when_version_sanitizes_empty() {
         assert_eq!(build_id("!!!", 1), "unknown-build.1");
-        assert_eq!(appimage_id("!!!", 1), "unknown-appimage.1");
+        assert_eq!(appimage_id("!!!", 1), "unknown-installer.1");
     }
 
     #[test]

@@ -150,7 +150,7 @@ impl Config {
         all_targets: bool,
     ) -> Result<Vec<Target>> {
         if all_targets && target.is_some() {
-            bail!("use either --target or --all-targets, not both");
+            bail!("use either --target or --all, not both");
         }
 
         if all_targets {
@@ -166,8 +166,8 @@ impl Config {
 
         match self.targets.as_slice() {
             [target] => Ok(vec![target.clone()]),
-            [] => bail!("no targets configured; add one with 'obsvm targets add <name> <path>'"),
-            _ => bail!("multiple targets configured; pass --target <name> or --all-targets"),
+            [] => bail!("no targets configured; add one with 'obsvm target add <name> <path>'"),
+            _ => bail!("multiple targets configured; pass --target <name> or --all"),
         }
     }
 }
@@ -177,26 +177,28 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use anyhow::Result;
 
     #[test]
-    fn resolves_folder_targets_to_the_active_obsidian_asar() {
-        let temp = TempDir::new().unwrap();
+    fn resolves_folder_targets_to_the_active_obsidian_asar() -> Result<()> {
+        let temp = TempDir::new()?;
         let active = temp.path().join("obsidian-1.2.3.asar");
-        fs::write(&active, b"asar").unwrap();
+        fs::write(&active, b"asar")?;
 
         let target = Target {
             name: "linux".to_string(),
             path: temp.path().to_path_buf(),
         };
 
-        assert_eq!(target.active_asar_path().unwrap(), active);
+        assert_eq!(target.active_asar_path()?, active);
+        Ok(())
     }
 
     #[test]
-    fn rejects_folder_targets_with_multiple_active_asars() {
-        let temp = TempDir::new().unwrap();
-        fs::write(temp.path().join("obsidian-1.2.3.asar"), b"one").unwrap();
-        fs::write(temp.path().join("obsidian-1.2.4.asar"), b"two").unwrap();
+    fn rejects_folder_targets_with_multiple_active_asars() -> Result<()> {
+        let temp = TempDir::new()?;
+        fs::write(temp.path().join("obsidian-1.2.3.asar"), b"one")?;
+        fs::write(temp.path().join("obsidian-1.2.4.asar"), b"two")?;
 
         let target = Target {
             name: "linux".to_string(),
@@ -210,23 +212,25 @@ mod tests {
                 .to_string()
                 .contains("multiple obsidian-*.asar files")
         );
+        Ok(())
     }
 
     #[test]
-    fn preserves_legacy_file_targets() {
+    fn preserves_legacy_file_targets() -> Result<()> {
         let path = PathBuf::from("/tmp/obsidian-1.2.3.asar");
         let target = Target {
             name: "linux".to_string(),
             path: path.clone(),
         };
 
-        assert_eq!(target.active_asar_path().unwrap(), path);
+        assert_eq!(target.active_asar_path()?, path);
+        Ok(())
     }
 
     #[test]
-    fn resolves_versioned_destination_inside_folder_targets() {
-        let temp = TempDir::new().unwrap();
-        fs::write(temp.path().join("obsidian-1.2.3.asar"), b"asar").unwrap();
+    fn resolves_versioned_destination_inside_folder_targets() -> Result<()> {
+        let temp = TempDir::new()?;
+        fs::write(temp.path().join("obsidian-1.2.3.asar"), b"asar")?;
 
         let target = Target {
             name: "linux".to_string(),
@@ -234,13 +238,14 @@ mod tests {
         };
 
         assert_eq!(
-            target.versioned_asar_path("1.2.4").unwrap(),
+            target.versioned_asar_path("1.2.4")?,
             temp.path().join("obsidian-1.2.4.asar")
         );
+        Ok(())
     }
 
     #[test]
-    fn rejects_legacy_file_targets_that_do_not_match_build_version() {
+    fn rejects_legacy_file_targets_that_do_not_match_build_version() -> Result<()> {
         let target = Target {
             name: "linux".to_string(),
             path: PathBuf::from("/tmp/obsidian-1.2.3.asar"),
@@ -253,12 +258,13 @@ mod tests {
                 .to_string()
                 .contains("must be installed as obsidian-1.2.4.asar")
         );
+        Ok(())
     }
 
     #[test]
-    fn rejects_unknown_versions_for_target_filenames() {
-        let temp = TempDir::new().unwrap();
-        fs::write(temp.path().join("obsidian-1.2.3.asar"), b"asar").unwrap();
+    fn rejects_unknown_versions_for_target_filenames() -> Result<()> {
+        let temp = TempDir::new()?;
+        fs::write(temp.path().join("obsidian-1.2.3.asar"), b"asar")?;
 
         let target = Target {
             name: "linux".to_string(),
@@ -272,12 +278,13 @@ mod tests {
                 .to_string()
                 .contains("version is unknown")
         );
+        Ok(())
     }
 
     #[test]
-    fn rejects_sanitized_versions_for_target_filenames() {
-        let temp = TempDir::new().unwrap();
-        fs::write(temp.path().join("obsidian-1.2.3.asar"), b"asar").unwrap();
+    fn rejects_sanitized_versions_for_target_filenames() -> Result<()> {
+        let temp = TempDir::new()?;
+        fs::write(temp.path().join("obsidian-1.2.3.asar"), b"asar")?;
 
         let target = Target {
             name: "linux".to_string(),
@@ -291,5 +298,6 @@ mod tests {
                 .to_string()
                 .contains("unsupported filename characters")
         );
+        Ok(())
     }
 }

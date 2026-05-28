@@ -45,7 +45,7 @@ fn older_than_active_appimage_warning(paths: &AppPaths, asar_version: &str) -> O
     let appimage_version = crate::commands::active_appimage_version(paths)?;
     if version_is_older(asar_version, &appimage_version) {
         Some(format!(
-            "warning: selected .asar version {asar_version} is older than active AppImage version {appimage_version}"
+            "warning: selected .asar version {asar_version} is older than active installer version {appimage_version}"
         ))
     } else {
         None
@@ -160,22 +160,24 @@ mod tests {
     use crate::commands::targets_add;
     use crate::import::install;
     use crate::paths::AppPaths;
+    use anyhow::Result;
 
-    fn paths() -> (TempDir, AppPaths) {
-        let temp = TempDir::new().unwrap();
+    fn paths() -> Result<(TempDir, AppPaths)> {
+        let temp = TempDir::new()?;
         let paths = AppPaths::from_root(temp.path().join("home"));
-        (temp, paths)
+        Ok((temp, paths))
     }
 
-    fn write_file(path: &Path, bytes: &[u8]) {
+    fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
+            fs::create_dir_all(parent)?;
         }
-        fs::write(path, bytes).unwrap();
+        fs::write(path, bytes)?;
+        Ok(())
     }
 
-    fn write_active_appimage(paths: &AppPaths, version: &str) {
-        let id = format!("{version}-appimage.1");
+    fn write_active_appimage(paths: &AppPaths, version: &str) -> Result<()> {
+        let id = format!("{version}-installer.1");
         AppImageCatalog {
             appimages: vec![AppImageRecord {
                 id: id.clone(),
@@ -191,18 +193,18 @@ mod tests {
             }],
             active_id: Some(id),
         }
-        .save(&paths.appimage_catalog_path)
-        .unwrap();
+        .save(&paths.appimage_catalog_path)?;
+        Ok(())
     }
 
     #[test]
-    fn switches_local_asar_to_configured_target() {
-        let (temp, paths) = paths();
+    fn switches_local_asar_to_configured_target() -> Result<()> {
+        let (temp, paths) = paths()?;
         let source = temp.path().join("obsidian-1.2.3.asar");
         let target_dir = temp.path().join("target");
         let target = target_dir.join("obsidian-1.2.3.asar");
-        write_file(&source, b"alpha");
-        write_file(&target, b"old");
+        write_file(&source, b"alpha")?;
+        write_file(&target, b"old")?;
 
         install(
             &paths,
@@ -210,17 +212,18 @@ mod tests {
                 source: source.display().to_string(),
                 version: None,
                 alias: Some("latest".to_string()),
+                use_after_add: false,
+                target: None,
+                all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
         targets_add(
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
                 path: target_dir,
             },
-        )
-        .unwrap();
+        )?;
         switch(
             &paths,
             SwitchArgs {
@@ -228,21 +231,22 @@ mod tests {
                 target: Some("linux".to_string()),
                 all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
 
-        assert_eq!(fs::read(target).unwrap(), b"alpha");
+        let got = fs::read(target)?;
+        assert_eq!(got, b"alpha");
+        Ok(())
     }
 
     #[test]
-    fn switch_names_target_asar_after_build_version() {
-        let (temp, paths) = paths();
+    fn switch_names_target_asar_after_build_version() -> Result<()> {
+        let (temp, paths) = paths()?;
         let source = temp.path().join("obsidian-1.2.4.asar");
         let target_dir = temp.path().join("target");
         let old_target = target_dir.join("obsidian-1.2.3.asar");
         let new_target = target_dir.join("obsidian-1.2.4.asar");
-        write_file(&source, b"new");
-        write_file(&old_target, b"old");
+        write_file(&source, b"new")?;
+        write_file(&old_target, b"old")?;
 
         install(
             &paths,
@@ -250,17 +254,18 @@ mod tests {
                 source: source.display().to_string(),
                 version: None,
                 alias: Some("new".to_string()),
+                use_after_add: false,
+                target: None,
+                all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
         targets_add(
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
                 path: target_dir,
             },
-        )
-        .unwrap();
+        )?;
         switch(
             &paths,
             SwitchArgs {
@@ -268,20 +273,21 @@ mod tests {
                 target: Some("linux".to_string()),
                 all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
 
         assert!(!old_target.exists());
-        assert_eq!(fs::read(new_target).unwrap(), b"new");
+        let got = fs::read(new_target)?;
+        assert_eq!(got, b"new");
+        Ok(())
     }
 
     #[test]
-    fn switch_rejects_legacy_file_target_with_wrong_version_name() {
-        let (temp, paths) = paths();
+    fn switch_rejects_legacy_file_target_with_wrong_version_name() -> Result<()> {
+        let (temp, paths) = paths()?;
         let source = temp.path().join("obsidian-1.2.4.asar");
         let target = temp.path().join("target").join("obsidian-1.2.3.asar");
-        write_file(&source, b"new");
-        write_file(&target, b"old");
+        write_file(&source, b"new")?;
+        write_file(&target, b"old")?;
 
         install(
             &paths,
@@ -289,17 +295,18 @@ mod tests {
                 source: source.display().to_string(),
                 version: None,
                 alias: Some("new".to_string()),
+                use_after_add: false,
+                target: None,
+                all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
         targets_add(
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
                 path: target,
             },
-        )
-        .unwrap();
+        )?;
 
         let error = switch(
             &paths,
@@ -316,28 +323,30 @@ mod tests {
                 .to_string()
                 .contains("must be installed as obsidian-1.2.4.asar")
         );
+        Ok(())
     }
 
     #[test]
-    fn warns_when_asar_is_older_than_active_appimage() {
-        let (_temp, paths) = paths();
-        write_active_appimage(&paths, "1.2.4");
+    fn warns_when_asar_is_older_than_active_appimage() -> Result<()> {
+        let (_temp, paths) = paths()?;
+        write_active_appimage(&paths, "1.2.4")?;
 
         let warning = older_than_active_appimage_warning(&paths, "1.2.3").unwrap();
 
         assert!(warning.contains(".asar version 1.2.3 is older"));
         assert!(older_than_active_appimage_warning(&paths, "1.2.4").is_none());
         assert!(older_than_active_appimage_warning(&paths, "unknown").is_none());
+        Ok(())
     }
 
     #[test]
-    fn preserves_unknown_active_before_switching() {
-        let (temp, paths) = paths();
+    fn preserves_unknown_active_before_switching() -> Result<()> {
+        let (temp, paths) = paths()?;
         let source = temp.path().join("obsidian-1.2.3.asar");
         let target_dir = temp.path().join("target");
         let target = target_dir.join("obsidian-1.2.3.asar");
-        write_file(&source, b"new");
-        write_file(&target, b"existing");
+        write_file(&source, b"new")?;
+        write_file(&target, b"existing")?;
 
         install(
             &paths,
@@ -345,17 +354,18 @@ mod tests {
                 source: source.display().to_string(),
                 version: None,
                 alias: Some("new".to_string()),
+                use_after_add: false,
+                target: None,
+                all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
         targets_add(
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
                 path: target_dir,
             },
-        )
-        .unwrap();
+        )?;
         switch(
             &paths,
             SwitchArgs {
@@ -363,10 +373,9 @@ mod tests {
                 target: Some("linux".to_string()),
                 all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
 
-        let catalog = Catalog::load(&paths.catalog_path).unwrap();
+        let catalog = Catalog::load(&paths.catalog_path)?;
         assert_eq!(catalog.builds.len(), 2);
         assert!(
             catalog
@@ -374,18 +383,19 @@ mod tests {
                 .iter()
                 .any(|build| build.source == "recovered from target 'linux'")
         );
+        Ok(())
     }
 
     #[test]
-    fn switch_does_not_reuse_stale_deterministic_temp_file() {
-        let (temp, paths) = paths();
+    fn switch_does_not_reuse_stale_deterministic_temp_file() -> Result<()> {
+        let (temp, paths) = paths()?;
         let source = temp.path().join("obsidian-1.2.3.asar");
         let target_dir = temp.path().join("target");
         let target = target_dir.join("obsidian-1.2.3.asar");
         let stale_temp = target.with_extension("asar.tmp");
-        write_file(&source, b"new");
-        write_file(&target, b"old");
-        write_file(&stale_temp, b"stale");
+        write_file(&source, b"new")?;
+        write_file(&target, b"old")?;
+        write_file(&stale_temp, b"stale")?;
 
         install(
             &paths,
@@ -393,17 +403,18 @@ mod tests {
                 source: source.display().to_string(),
                 version: None,
                 alias: Some("new".to_string()),
+                use_after_add: false,
+                target: None,
+                all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
         targets_add(
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
                 path: target_dir,
             },
-        )
-        .unwrap();
+        )?;
         switch(
             &paths,
             SwitchArgs {
@@ -411,21 +422,23 @@ mod tests {
                 target: Some("linux".to_string()),
                 all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
 
-        assert_eq!(fs::read(target).unwrap(), b"new");
-        assert_eq!(fs::read(stale_temp).unwrap(), b"stale");
+        let got = fs::read(target)?;
+        assert_eq!(got, b"new");
+        let got_stale = fs::read(stale_temp)?;
+        assert_eq!(got_stale, b"stale");
+        Ok(())
     }
 
     #[test]
-    fn preserves_unknown_active_even_if_replacement_fails() {
-        let (temp, paths) = paths();
+    fn preserves_unknown_active_even_if_replacement_fails() -> Result<()> {
+        let (temp, paths) = paths()?;
         let source = temp.path().join("obsidian-1.2.3.asar");
         let target_dir = temp.path().join("target");
         let target = target_dir.join("obsidian-1.2.3.asar");
-        write_file(&source, b"new");
-        write_file(&target, b"existing");
+        write_file(&source, b"new")?;
+        write_file(&target, b"existing")?;
 
         install(
             &paths,
@@ -433,21 +446,22 @@ mod tests {
                 source: source.display().to_string(),
                 version: None,
                 alias: Some("new".to_string()),
+                use_after_add: false,
+                target: None,
+                all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
         targets_add(
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
                 path: target_dir,
             },
-        )
-        .unwrap();
+        )?;
 
-        let catalog = Catalog::load(&paths.catalog_path).unwrap();
+        let catalog = Catalog::load(&paths.catalog_path)?;
         let stored_file = paths.builds_dir.join(&catalog.builds[0].stored_file);
-        fs::write(stored_file, b"tampered").unwrap();
+        fs::write(stored_file, b"tampered")?;
 
         let error = switch(
             &paths,
@@ -464,12 +478,13 @@ mod tests {
                 .to_string()
                 .contains("copied file hash did not match expected build hash")
         );
-        let catalog = Catalog::load(&paths.catalog_path).unwrap();
+        let catalog = Catalog::load(&paths.catalog_path)?;
         assert!(
             catalog
                 .builds
                 .iter()
                 .any(|build| build.source == "recovered from target 'linux'")
         );
+        Ok(())
     }
 }

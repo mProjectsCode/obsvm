@@ -190,11 +190,32 @@ fn github_release_api_url(tag: &str) -> Result<Url> {
 }
 
 fn select_release_asset(release: &GithubRelease, asset_kind: AssetKind) -> Result<&GithubAsset> {
-    let candidates: Vec<_> = release
+    select_release_asset_for_arch(release, asset_kind, std::env::consts::ARCH)
+}
+
+fn select_release_asset_for_arch<'a>(
+    release: &'a GithubRelease,
+    asset_kind: AssetKind,
+    host_arch: &str,
+) -> Result<&'a GithubAsset> {
+    let mut candidates: Vec<_> = release
         .assets
         .iter()
         .filter(|asset| input_kind_for(asset_kind, &asset.name).is_ok())
         .collect();
+    let unfiltered_names = candidate_names(&candidates);
+
+    if asset_kind == AssetKind::AppImage {
+        candidates.retain(|asset| installer_asset_matches_host_arch(&asset.name, host_arch));
+        if candidates.is_empty() {
+            bail!(
+                "GitHub release {} has no .AppImage asset for host architecture {}; use a direct asset URL instead: {}",
+                release.tag_name,
+                host_arch,
+                unfiltered_names
+            );
+        }
+    }
 
     match candidates.as_slice() {
         [asset] => Ok(asset),
@@ -204,11 +225,7 @@ fn select_release_asset(release: &GithubRelease, asset_kind: AssetKind) -> Resul
             asset_description(asset_kind)
         ),
         _ => {
-            let names = candidates
-                .iter()
-                .map(|asset| asset.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
+            let names = candidate_names(&candidates);
             bail!(
                 "GitHub release {} has multiple {} assets; use a direct asset URL instead: {}",
                 release.tag_name,
@@ -219,14 +236,34 @@ fn select_release_asset(release: &GithubRelease, asset_kind: AssetKind) -> Resul
     }
 }
 
-#[cfg(test)]
-fn select_asar_asset(release: &GithubRelease) -> Result<&GithubAsset> {
-    select_release_asset(release, AssetKind::Asar)
+fn candidate_names(candidates: &[&GithubAsset]) -> String {
+    candidates
+        .iter()
+        .map(|asset| asset.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn installer_asset_matches_host_arch(name: &str, host_arch: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let is_arm = lower.contains("arm64")
+        || lower.contains("aarch64")
+        || lower.contains("armv7")
+        || lower.contains("armhf");
+
+    match host_arch {
+        "x86_64" => !is_arm || lower.contains("x86_64") || lower.contains("amd64"),
+        "aarch64" => lower.contains("arm64") || lower.contains("aarch64"),
+        "arm" | "armv7" | "armv7l" => {
+            lower.contains("armv7") || lower.contains("armhf") || lower.contains("arm.appimage")
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
-fn select_appimage_asset(release: &GithubRelease) -> Result<&GithubAsset> {
-    select_release_asset(release, AssetKind::AppImage)
+fn select_asar_asset(release: &GithubRelease) -> Result<&GithubAsset> {
+    select_release_asset(release, AssetKind::Asar)
 }
 
 fn download_direct_url(
@@ -593,8 +630,76 @@ mod tests {
             ],
         };
 
-        let asset = select_appimage_asset(&release).unwrap();
+        let asset = select_release_asset_for_arch(&release, AssetKind::AppImage, "x86_64").unwrap();
         assert_eq!(asset.name, "Obsidian-1.12.7.AppImage");
+    }
+
+    #[test]
+    fn selects_appimage_asset_for_host_architecture() {
+        let release = GithubRelease {
+            tag_name: "v1.12.7".to_string(),
+            assets: vec![
+                GithubAsset {
+                    name: "Obsidian-1.12.7.AppImage".to_string(),
+                    browser_download_url: "https://example.com/appimage".to_string(),
+                },
+                GithubAsset {
+                    name: "Obsidian-1.12.7-arm64.AppImage".to_string(),
+                    browser_download_url: "https://example.com/appimage-arm".to_string(),
+                },
+            ],
+        };
+
+        let x64 = select_release_asset_for_arch(&release, AssetKind::AppImage, "x86_64").unwrap();
+        assert_eq!(x64.name, "Obsidian-1.12.7.AppImage");
+
+        let arm64 =
+            select_release_asset_for_arch(&release, AssetKind::AppImage, "aarch64").unwrap();
+        assert_eq!(arm64.name, "Obsidian-1.12.7-arm64.AppImage");
+    }
+
+    #[test]
+    fn rejects_appimage_release_without_host_architecture_asset() {
+        let release = GithubRelease {
+            tag_name: "v1.12.7".to_string(),
+            assets: vec![
+                GithubAsset {
+                    name: "Obsidian-1.12.7.AppImage".to_string(),
+                    browser_download_url: "https://example.com/appimage".to_string(),
+                },
+                GithubAsset {
+                    name: "Obsidian-1.12.7-arm64.AppImage".to_string(),
+                    browser_download_url: "https://example.com/appimage-arm".to_string(),
+                },
+            ],
+        };
+
+        let error =
+            select_release_asset_for_arch(&release, AssetKind::AppImage, "powerpc").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("no .AppImage asset for host architecture powerpc")
+        );
+    }
+
+    #[test]
+    fn rejects_unmarked_appimage_asset_on_arm_host() {
+        let release = GithubRelease {
+            tag_name: "v1.12.7".to_string(),
+            assets: vec![GithubAsset {
+                name: "Obsidian-1.12.7.AppImage".to_string(),
+                browser_download_url: "https://example.com/appimage".to_string(),
+            }],
+        };
+
+        let error =
+            select_release_asset_for_arch(&release, AssetKind::AppImage, "aarch64").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("no .AppImage asset for host architecture aarch64")
+        );
     }
 
     #[test]

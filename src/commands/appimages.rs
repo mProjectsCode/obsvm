@@ -11,7 +11,8 @@ use tempfile::NamedTempFile;
 
 use crate::catalog::{AppImageCatalog, AppImageRecord};
 use crate::cli::{
-    AppImageInfoArgs, AppImageInstallArgs, AppImagePruneArgs, AppImageRemoveArgs, AppImageUseArgs,
+    AliasClearArgs, AliasSetArgs, AppImageInfoArgs, AppImageInstallArgs, AppImagePruneArgs,
+    AppImageRemoveArgs, AppImageUseArgs,
 };
 use crate::import::source::fetch_appimage_source;
 use crate::paths::AppPaths;
@@ -22,6 +23,7 @@ pub(crate) fn appimage_install(paths: &AppPaths, args: AppImageInstallArgs) -> R
         source,
         version: requested_version,
         alias: requested_alias,
+        use_after_add,
     } = args;
     validate_install_request(requested_version.as_deref(), requested_alias.as_deref())?;
 
@@ -44,7 +46,7 @@ pub(crate) fn appimage_install(paths: &AppPaths, args: AppImageInstallArgs) -> R
             alias_label(appimage.alias.as_deref()),
             short_hash(&appimage.sha256)
         );
-        prompt_use_after_install(paths, &appimage.id)?;
+        use_or_prompt_after_install(paths, &appimage.id, use_after_add)?;
         return Ok(());
     }
 
@@ -62,19 +64,19 @@ pub(crate) fn appimage_install(paths: &AppPaths, args: AppImageInstallArgs) -> R
     )?;
 
     println!(
-        "installed AppImage: {} {} ({})",
+        "installed installer: {} {} ({})",
         record.id,
         alias_label(record.alias.as_deref()),
         short_hash(&record.sha256)
     );
     catalog.save(&paths.appimage_catalog_path)?;
-    prompt_use_after_install(paths, &record.id)
+    use_or_prompt_after_install(paths, &record.id, use_after_add)
 }
 
 pub(crate) fn appimage_list(paths: &AppPaths) -> Result<()> {
     let catalog = AppImageCatalog::load(&paths.appimage_catalog_path)?;
     if catalog.appimages.is_empty() {
-        println!("no AppImages cataloged");
+        println!("no installers cataloged");
         return Ok(());
     }
 
@@ -112,7 +114,7 @@ pub(crate) fn appimage_use(paths: &AppPaths, args: AppImageUseArgs) -> Result<()
     catalog.active_id = Some(appimage.id.clone());
     catalog.save(&paths.appimage_catalog_path)?;
     println!(
-        "active AppImage: {} ({})",
+        "active installer: {} ({})",
         appimage.id,
         paths.obsidian_command_path().display()
     );
@@ -122,7 +124,7 @@ pub(crate) fn appimage_use(paths: &AppPaths, args: AppImageUseArgs) -> Result<()
 pub(crate) fn appimage_current(paths: &AppPaths) -> Result<()> {
     let catalog = AppImageCatalog::load(&paths.appimage_catalog_path)?;
     let Some(appimage) = catalog.active() else {
-        bail!("no active AppImage");
+        bail!("no active installer");
     };
     println!(
         "{} {} ({})",
@@ -169,7 +171,7 @@ pub(crate) fn appimage_remove(paths: &AppPaths, args: AppImageRemoveArgs) -> Res
     let appimage = catalog.appimages[index].clone();
     if catalog.active_id.as_deref() == Some(appimage.id.as_str()) && !args.force {
         bail!(
-            "AppImage {} is active; pass --force to remove it anyway",
+            "installer {} is active; pass --force to delete it anyway",
             appimage.id
         );
     }
@@ -185,7 +187,7 @@ pub(crate) fn appimage_remove(paths: &AppPaths, args: AppImageRemoveArgs) -> Res
 
     if args.keep_file {
         println!(
-            "removed catalog entry for {}; kept stored file",
+            "deleted catalog entry for {}; kept stored file",
             appimage.id
         );
         return Ok(());
@@ -193,10 +195,10 @@ pub(crate) fn appimage_remove(paths: &AppPaths, args: AppImageRemoveArgs) -> Res
 
     let stored_path = paths.appimages_dir.join(&appimage.stored_file);
     match fs::remove_file(&stored_path) {
-        Ok(()) => println!("removed {} and {}", appimage.id, stored_path.display()),
+        Ok(()) => println!("deleted {} and {}", appimage.id, stored_path.display()),
         Err(error) if error.kind() == ErrorKind::NotFound => {
             println!(
-                "removed {}; stored file was already missing ({})",
+                "deleted {}; stored file was already missing ({})",
                 appimage.id,
                 stored_path.display()
             );
@@ -215,7 +217,7 @@ pub(crate) fn appimage_prune(paths: &AppPaths, args: AppImagePruneArgs) -> Resul
         .collect();
 
     if !paths.appimages_dir.is_dir() {
-        println!("no stored AppImage files");
+        println!("no stored installer files");
         return Ok(());
     }
 
@@ -244,8 +246,128 @@ pub(crate) fn appimage_prune(paths: &AppPaths, args: AppImagePruneArgs) -> Resul
     }
 
     if unreferenced.is_empty() {
-        println!("no unreferenced stored AppImage files");
+        println!("no unreferenced stored installer files");
     }
+    Ok(())
+}
+
+pub(crate) fn appimage_check(paths: &AppPaths) -> Result<usize> {
+    let catalog = AppImageCatalog::load(&paths.appimage_catalog_path)?;
+    let referenced: HashSet<_> = catalog
+        .appimages
+        .iter()
+        .map(|appimage| appimage.stored_file.clone())
+        .collect();
+    let mut issue_count = 0;
+
+    for appimage in &catalog.appimages {
+        let stored_path = paths.appimages_dir.join(&appimage.stored_file);
+        if !stored_path.is_file() {
+            println!(
+                "missing stored installer file for {}: {}",
+                appimage.id,
+                stored_path.display()
+            );
+            issue_count += 1;
+        }
+    }
+
+    for unreferenced in unreferenced_appimage_files(paths, &referenced)? {
+        println!(
+            "unreferenced stored installer file: {}",
+            unreferenced.display()
+        );
+        issue_count += 1;
+    }
+
+    if let Some(active_id) = catalog.active_id.as_deref() {
+        let Some(active) = catalog.active() else {
+            println!("active installer id is not cataloged: {active_id}");
+            return Ok(issue_count + 1);
+        };
+
+        let active_path = paths.active_appimage_path();
+        if !active_path.exists() {
+            println!("missing active installer link: {}", active_path.display());
+            issue_count += 1;
+        } else {
+            let active_sha256 = sha256_file(&active_path)?;
+            if active_sha256 != active.sha256 {
+                println!(
+                    "active installer link points at unexpected file: {} ({})",
+                    active_path.display(),
+                    short_hash(&active_sha256)
+                );
+                issue_count += 1;
+            }
+        }
+
+        let command_path = paths.obsidian_command_path();
+        if command_path.exists() || fs::symlink_metadata(&command_path).is_ok() {
+            if let Err(error) = ensure_managed_command(&command_path, &active_path) {
+                println!("invalid obsidian command: {error}");
+                issue_count += 1;
+            }
+        } else {
+            println!(
+                "missing managed obsidian command: {}",
+                command_path.display()
+            );
+            issue_count += 1;
+        }
+    }
+
+    Ok(issue_count)
+}
+
+pub(crate) fn appimage_alias_list(paths: &AppPaths) -> Result<()> {
+    let catalog = AppImageCatalog::load(&paths.appimage_catalog_path)?;
+    let aliased: Vec<_> = catalog
+        .appimages
+        .iter()
+        .filter(|appimage| appimage.alias.is_some())
+        .collect();
+
+    if aliased.is_empty() {
+        println!("no installer aliases configured");
+        return Ok(());
+    }
+
+    println!("{:<18} installer", "alias");
+    for appimage in aliased {
+        println!(
+            "{:<18} {}",
+            appimage.alias.as_deref().unwrap_or("-"),
+            appimage.id
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn appimage_alias_set(paths: &AppPaths, args: AliasSetArgs) -> Result<()> {
+    let mut catalog = AppImageCatalog::load(&paths.appimage_catalog_path)?;
+    let index = catalog.index_by_selector(&args.selector)?;
+    let sha256 = catalog.appimages[index].sha256.clone();
+    catalog.ensure_alias_available(Some(&args.alias), Some(&sha256))?;
+    catalog.appimages[index].alias = Some(args.alias.clone());
+    catalog.save(&paths.appimage_catalog_path)?;
+    println!(
+        "installer alias saved: {} -> {}",
+        args.alias, catalog.appimages[index].id
+    );
+    Ok(())
+}
+
+pub(crate) fn appimage_alias_clear(paths: &AppPaths, args: AliasClearArgs) -> Result<()> {
+    let mut catalog = AppImageCatalog::load(&paths.appimage_catalog_path)?;
+    let index = catalog.index_by_selector(&args.selector)?;
+    let appimage_id = catalog.appimages[index].id.clone();
+    if catalog.appimages[index].alias.is_none() {
+        bail!("installer {appimage_id} has no alias");
+    }
+    catalog.appimages[index].alias = None;
+    catalog.save(&paths.appimage_catalog_path)?;
+    println!("installer alias cleared for {appimage_id}");
     Ok(())
 }
 
@@ -467,13 +589,36 @@ fn make_executable(path: &Path) -> Result<()> {
         .with_context(|| format!("failed to make {} executable", path.display()))
 }
 
-fn prompt_use_after_install(paths: &AppPaths, appimage_id: &str) -> Result<()> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+fn is_interactive() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    if std::env::var_os("OBSVM_NONINTERACTIVE").is_some() {
+        return false;
+    }
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+fn use_or_prompt_after_install(
+    paths: &AppPaths,
+    appimage_id: &str,
+    use_after_add: bool,
+) -> Result<()> {
+    if use_after_add {
+        return appimage_use(
+            paths,
+            AppImageUseArgs {
+                selector: appimage_id.to_string(),
+            },
+        );
+    }
+
+    if !is_interactive() {
         return Ok(());
     }
 
     if prompt_yes_no(&format!(
-        "Make AppImage {appimage_id} the active obsidian command now? [y/N] "
+        "Make installer {appimage_id} the active obsidian command now? [y/N] "
     ))? {
         appimage_use(
             paths,
@@ -483,6 +628,31 @@ fn prompt_use_after_install(paths: &AppPaths, appimage_id: &str) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+fn unreferenced_appimage_files(
+    paths: &AppPaths,
+    referenced_files: &HashSet<String>,
+) -> Result<Vec<std::path::PathBuf>> {
+    if !paths.appimages_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let mut unreferenced = Vec::new();
+    for entry in fs::read_dir(&paths.appimages_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !referenced_files.contains(name) {
+            unreferenced.push(path);
+        }
+    }
+    Ok(unreferenced)
 }
 
 fn prompt_yes_no(prompt: &str) -> Result<bool> {
@@ -540,6 +710,7 @@ mod tests {
                 source: source.display().to_string(),
                 version: None,
                 alias: Some("installer".to_string()),
+                use_after_add: false,
             },
         )
         .unwrap();
@@ -553,7 +724,7 @@ mod tests {
 
         let catalog = AppImageCatalog::load(&paths.appimage_catalog_path).unwrap();
         assert_eq!(catalog.appimages.len(), 1);
-        assert_eq!(catalog.active_id.as_deref(), Some("1.2.3-appimage.1"));
+        assert_eq!(catalog.active_id.as_deref(), Some("1.2.3-installer.1"));
         assert!(paths.active_appimage_path().exists());
         assert!(paths.obsidian_command_path().exists());
         let mode = fs::metadata(paths.appimages_dir.join(&catalog.appimages[0].stored_file))
@@ -562,6 +733,66 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o755);
+    }
+
+    #[test]
+    fn add_can_activate_appimage_immediately() {
+        let (temp, paths) = paths();
+        let source = temp.path().join("Obsidian-1.2.3.AppImage");
+        write_file(&source, b"appimage");
+
+        appimage_install(
+            &paths,
+            AppImageInstallArgs {
+                source: source.display().to_string(),
+                version: None,
+                alias: Some("installer".to_string()),
+                use_after_add: true,
+            },
+        )
+        .unwrap();
+
+        let catalog = AppImageCatalog::load(&paths.appimage_catalog_path).unwrap();
+        assert_eq!(catalog.active_id.as_deref(), Some("1.2.3-installer.1"));
+        assert!(paths.obsidian_command_path().exists());
+    }
+
+    #[test]
+    fn installer_alias_set_and_clear_update_catalog() {
+        let (temp, paths) = paths();
+        let source = temp.path().join("Obsidian-1.2.3.AppImage");
+        write_file(&source, b"appimage");
+        appimage_install(
+            &paths,
+            AppImageInstallArgs {
+                source: source.display().to_string(),
+                version: None,
+                alias: None,
+                use_after_add: false,
+            },
+        )
+        .unwrap();
+
+        appimage_alias_set(
+            &paths,
+            AliasSetArgs {
+                selector: "1.2.3-installer.1".to_string(),
+                alias: "stable".to_string(),
+            },
+        )
+        .unwrap();
+        let catalog = AppImageCatalog::load(&paths.appimage_catalog_path).unwrap();
+        assert_eq!(catalog.appimages[0].alias.as_deref(), Some("stable"));
+
+        appimage_alias_clear(
+            &paths,
+            AliasClearArgs {
+                selector: "stable".to_string(),
+            },
+        )
+        .unwrap();
+        let catalog = AppImageCatalog::load(&paths.appimage_catalog_path).unwrap();
+        assert_eq!(catalog.appimages[0].alias, None);
     }
 
     #[test]
@@ -575,6 +806,7 @@ mod tests {
                 source: source.display().to_string(),
                 version: None,
                 alias: Some("installer".to_string()),
+                use_after_add: false,
             },
         )
         .unwrap();
@@ -610,6 +842,7 @@ mod tests {
                 source: source.display().to_string(),
                 version: None,
                 alias: Some("installer".to_string()),
+                use_after_add: false,
             },
         )
         .unwrap();

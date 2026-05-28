@@ -83,6 +83,9 @@ mod tests {
                 source: source.display().to_string(),
                 version: None,
                 alias: alias.map(str::to_string),
+                use_after_add: false,
+                target: None,
+                all_targets: false,
             },
         )
         .unwrap();

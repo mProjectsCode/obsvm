@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
-#[command(version, about = "Manage downloaded Obsidian app.asar builds")]
+#[command(version, about = "Manage Obsidian builds and installers")]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -11,37 +11,46 @@ pub(crate) struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum Command {
-    /// Download or import a build into the catalog.
-    Install(InstallArgs),
-    /// Show all cataloged builds.
-    List,
-    /// Check catalog and stored build files for inconsistencies.
-    Check,
-    /// Delete stored build files that are not referenced by the catalog.
-    Prune(PruneArgs),
-    /// Remove a cataloged build and its stored file.
-    Remove(RemoveArgs),
-    /// Copy a cataloged build into one or more Obsidian install locations.
-    Switch(SwitchArgs),
-    /// Show the catalog entry currently installed at a target path.
-    Current(CurrentArgs),
+    /// Manage Obsidian app.asar builds.
+    Build {
+        #[command(subcommand)]
+        command: BuildCommand,
+    },
+    /// Manage Obsidian installers.
+    Installer {
+        #[command(subcommand)]
+        command: InstallerCommand,
+    },
     /// Manage named Obsidian install locations.
-    Targets {
+    Target {
         #[command(subcommand)]
         command: TargetCommand,
     },
+    /// Show active installer and target build state.
+    Status,
+    /// Check catalog and stored files for inconsistencies.
+    Doctor,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum BuildCommand {
+    /// Download or import a build into the catalog.
+    Add(InstallArgs),
+    /// Show all cataloged builds.
+    List,
+    /// Make a cataloged build active at one or more targets.
+    Use(SwitchArgs),
+    /// Show metadata for one build.
+    Info(InfoArgs),
+    /// Delete a cataloged build and its stored file.
+    Delete(RemoveArgs),
+    /// Delete stored build files that are not referenced by the catalog.
+    Prune(PruneArgs),
     /// Manage build aliases.
     Alias {
         #[command(subcommand)]
         command: AliasCommand,
     },
-    /// Manage Obsidian AppImage installer versions.
-    Appimage {
-        #[command(subcommand)]
-        command: AppImageCommand,
-    },
-    /// Show metadata for one build.
-    Info(InfoArgs),
 }
 
 #[derive(Debug, Args)]
@@ -54,6 +63,15 @@ pub(crate) struct InstallArgs {
     /// Optional human-readable lookup alias.
     #[arg(long)]
     pub(crate) alias: Option<String>,
+    /// Make the build active after adding it.
+    #[arg(long = "use")]
+    pub(crate) use_after_add: bool,
+    /// Named target to update with --use.
+    #[arg(long)]
+    pub(crate) target: Option<String>,
+    /// Update every configured target with --use.
+    #[arg(long = "all")]
+    pub(crate) all_targets: bool,
 }
 
 #[derive(Debug, Args)]
@@ -71,7 +89,7 @@ pub(crate) struct SwitchArgs {
     #[arg(long)]
     pub(crate) target: Option<String>,
     /// Update every configured target.
-    #[arg(long)]
+    #[arg(long = "all")]
     pub(crate) all_targets: bool,
 }
 
@@ -79,19 +97,12 @@ pub(crate) struct SwitchArgs {
 pub(crate) struct RemoveArgs {
     /// Build ID or alias.
     pub(crate) selector: String,
-    /// Remove the catalog entry even if the build is active at a target.
+    /// Delete the catalog entry even if the build is active at a target.
     #[arg(long)]
     pub(crate) force: bool,
-    /// Leave the stored .asar file on disk.
-    #[arg(long)]
+    /// Leave the stored catalog .asar file on disk.
+    #[arg(long = "keep-store")]
     pub(crate) keep_file: bool,
-}
-
-#[derive(Debug, Args)]
-pub(crate) struct CurrentArgs {
-    /// Named target to inspect. If omitted, every target is shown.
-    #[arg(long)]
-    pub(crate) target: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -106,23 +117,25 @@ pub(crate) enum TargetCommand {
     List,
     /// Add or replace a named install location.
     Add(TargetAddArgs),
+    /// Show the cataloged build currently installed at one or all targets.
+    Current(TargetCurrentArgs),
     /// Remove a named install location.
     Remove(TargetRemoveArgs),
 }
 
 #[derive(Debug, Subcommand)]
 pub(crate) enum AliasCommand {
-    /// Show cataloged build aliases.
+    /// Show configured aliases.
     List,
-    /// Add or replace a build alias.
+    /// Add or replace an alias.
     Set(AliasSetArgs),
-    /// Remove a build alias.
-    Clear(AliasClearArgs),
+    /// Remove an alias.
+    Remove(AliasClearArgs),
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct AliasSetArgs {
-    /// Build ID or current alias.
+    /// Catalog ID or current alias.
     pub(crate) selector: String,
     /// New alias.
     pub(crate) alias: String,
@@ -130,13 +143,13 @@ pub(crate) struct AliasSetArgs {
 
 #[derive(Debug, Args)]
 pub(crate) struct AliasClearArgs {
-    /// Build ID or alias.
+    /// Catalog ID or alias.
     pub(crate) selector: String,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct TargetAddArgs {
-    /// Name used by switch/current commands.
+    /// Name used by build use and target current commands.
     pub(crate) name: String,
     /// Folder containing Obsidian's active obsidian-*.asar file.
     pub(crate) path: PathBuf,
@@ -148,22 +161,33 @@ pub(crate) struct TargetRemoveArgs {
     pub(crate) name: String,
 }
 
+#[derive(Debug, Args)]
+pub(crate) struct TargetCurrentArgs {
+    /// Target name to inspect. If omitted, every target is shown.
+    pub(crate) name: Option<String>,
+}
+
 #[derive(Debug, Subcommand)]
-pub(crate) enum AppImageCommand {
-    /// Download or import an AppImage into the installer catalog.
-    Install(AppImageInstallArgs),
-    /// Show all cataloged AppImages.
+pub(crate) enum InstallerCommand {
+    /// Download or import an installer into the catalog.
+    Add(AppImageInstallArgs),
+    /// Show all cataloged installers.
     List,
-    /// Make a cataloged AppImage the active obsidian command.
+    /// Make a cataloged installer the active obsidian command.
     Use(AppImageUseArgs),
-    /// Show the active AppImage.
+    /// Show the active installer.
     Current,
-    /// Show metadata for one AppImage.
+    /// Show metadata for one installer.
     Info(AppImageInfoArgs),
-    /// Remove a cataloged AppImage and its stored file.
-    Remove(AppImageRemoveArgs),
-    /// Delete stored AppImage files that are not referenced by the catalog.
+    /// Delete a cataloged installer and its stored file.
+    Delete(AppImageRemoveArgs),
+    /// Delete stored installer files that are not referenced by the catalog.
     Prune(AppImagePruneArgs),
+    /// Manage installer aliases.
+    Alias {
+        #[command(subcommand)]
+        command: AliasCommand,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -176,29 +200,32 @@ pub(crate) struct AppImageInstallArgs {
     /// Optional human-readable lookup alias.
     #[arg(long)]
     pub(crate) alias: Option<String>,
+    /// Make the installer active after adding it.
+    #[arg(long = "use")]
+    pub(crate) use_after_add: bool,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct AppImageUseArgs {
-    /// AppImage ID or alias.
+    /// Installer ID or alias.
     pub(crate) selector: String,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct AppImageInfoArgs {
-    /// AppImage ID or alias.
+    /// Installer ID or alias.
     pub(crate) selector: String,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct AppImageRemoveArgs {
-    /// AppImage ID or alias.
+    /// Installer ID or alias.
     pub(crate) selector: String,
-    /// Remove the catalog entry even if the AppImage is active.
+    /// Delete the catalog entry even if the installer is active.
     #[arg(long)]
     pub(crate) force: bool,
-    /// Leave the stored .AppImage file on disk.
-    #[arg(long)]
+    /// Leave the stored catalog installer file on disk.
+    #[arg(long = "keep-store")]
     pub(crate) keep_file: bool,
 }
 

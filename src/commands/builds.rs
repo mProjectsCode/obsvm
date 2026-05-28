@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use chrono::Local;
 
 use crate::catalog::Catalog;
-use crate::cli::{CurrentArgs, InfoArgs, PruneArgs, RemoveArgs};
+use crate::cli::{InfoArgs, PruneArgs, RemoveArgs};
 use crate::config::Config;
 use crate::paths::AppPaths;
 use crate::util::{sha256_file, short_hash};
@@ -98,6 +98,8 @@ pub(crate) fn check(paths: &AppPaths) -> Result<()> {
         }
     }
 
+    issue_count += super::appimage_check(paths)?;
+
     if issue_count == 0 {
         println!("catalog ok");
     } else {
@@ -142,7 +144,7 @@ pub(crate) fn remove(paths: &AppPaths, args: RemoveArgs) -> Result<()> {
 
     if !active_targets.is_empty() && !args.force {
         bail!(
-            "build {} is active at {}; pass --force to remove it anyway",
+            "build {} is active at {}; pass --force to delete it anyway",
             build.id,
             active_targets.join(", ")
         );
@@ -152,68 +154,21 @@ pub(crate) fn remove(paths: &AppPaths, args: RemoveArgs) -> Result<()> {
     catalog.save(&paths.catalog_path)?;
 
     if args.keep_file {
-        println!("removed catalog entry for {}; kept stored file", build.id);
+        println!("deleted catalog entry for {}; kept stored file", build.id);
         return Ok(());
     }
 
     let stored_path = paths.builds_dir.join(&build.stored_file);
     match fs::remove_file(&stored_path) {
-        Ok(()) => println!("removed {} and {}", build.id, stored_path.display()),
+        Ok(()) => println!("deleted {} and {}", build.id, stored_path.display()),
         Err(error) if error.kind() == ErrorKind::NotFound => {
             println!(
-                "removed {}; stored file was already missing ({})",
+                "deleted {}; stored file was already missing ({})",
                 build.id,
                 stored_path.display()
             );
         }
         Err(error) => return Err(error.into()),
-    }
-
-    Ok(())
-}
-
-pub(crate) fn current(paths: &AppPaths, args: CurrentArgs) -> Result<()> {
-    let catalog = Catalog::load(&paths.catalog_path)?;
-    let config = Config::load(&paths.config_path)?;
-    let targets = if let Some(name) = args.target.as_deref() {
-        vec![config.target(name)?.clone()]
-    } else {
-        config.targets.clone()
-    };
-
-    if targets.is_empty() {
-        bail!("no targets configured");
-    }
-
-    for target in targets {
-        let active_path = match target.active_asar_path() {
-            Ok(path) => path,
-            Err(error) => {
-                println!("{}: invalid ({})", target.name, error);
-                continue;
-            }
-        };
-
-        if !active_path.exists() {
-            println!("{}: missing ({})", target.name, active_path.display());
-            continue;
-        }
-
-        let sha256 = sha256_file(&active_path)?;
-        match catalog.by_hash(&sha256) {
-            Some(build) => println!(
-                "{}: {} {} ({})",
-                target.name,
-                build.id,
-                build
-                    .alias
-                    .as_deref()
-                    .map(|alias| format!("alias {alias}"))
-                    .unwrap_or_else(|| "no alias".to_string()),
-                short_hash(&sha256)
-            ),
-            None => println!("{}: unknown ({})", target.name, short_hash(&sha256)),
-        }
     }
 
     Ok(())
@@ -312,39 +267,44 @@ mod tests {
     use crate::commands::targets_add;
     use crate::import::install;
     use crate::paths::AppPaths;
+    use anyhow::Result;
 
-    fn paths() -> (TempDir, AppPaths) {
-        let temp = TempDir::new().unwrap();
+    fn paths() -> Result<(TempDir, AppPaths)> {
+        let temp = TempDir::new()?;
         let paths = AppPaths::from_root(temp.path().join("home"));
-        (temp, paths)
+        Ok((temp, paths))
     }
 
-    fn write_file(path: &Path, bytes: &[u8]) {
+    fn write_file(path: &Path, bytes: &[u8]) -> Result<()> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
+            fs::create_dir_all(parent)?;
         }
-        fs::write(path, bytes).unwrap();
+        fs::write(path, bytes)?;
+        Ok(())
     }
 
-    fn install_build(paths: &AppPaths, source: &Path, alias: Option<&str>) {
+    fn install_build(paths: &AppPaths, source: &Path, alias: Option<&str>) -> Result<()> {
         install(
             paths,
             InstallArgs {
                 source: source.display().to_string(),
                 version: None,
                 alias: alias.map(str::to_string),
+                use_after_add: false,
+                target: None,
+                all_targets: false,
             },
-        )
-        .unwrap();
+        )?;
+        Ok(())
     }
 
     #[test]
-    fn remove_deletes_catalog_entry_and_stored_file() {
-        let (temp, paths) = paths();
+    fn remove_deletes_catalog_entry_and_stored_file() -> Result<()> {
+        let (temp, paths) = paths()?;
         let source = temp.path().join("obsidian-1.2.3.asar");
-        write_file(&source, b"alpha");
-        install_build(&paths, &source, Some("old"));
-        let stored_file = Catalog::load(&paths.catalog_path).unwrap().builds[0]
+        write_file(&source, b"alpha")?;
+        install_build(&paths, &source, Some("old"))?;
+        let stored_file = Catalog::load(&paths.catalog_path)?.builds[0]
             .stored_file
             .clone();
         let stored_path = paths.builds_dir.join(stored_file);
@@ -356,35 +316,29 @@ mod tests {
                 force: false,
                 keep_file: false,
             },
-        )
-        .unwrap();
+        )?;
 
-        assert!(
-            Catalog::load(&paths.catalog_path)
-                .unwrap()
-                .builds
-                .is_empty()
-        );
+        assert!(Catalog::load(&paths.catalog_path)?.builds.is_empty());
         assert!(!stored_path.exists());
+        Ok(())
     }
 
     #[test]
-    fn remove_refuses_active_build_without_force() {
-        let (temp, paths) = paths();
+    fn remove_refuses_active_build_without_force() -> Result<()> {
+        let (temp, paths) = paths()?;
         let source = temp.path().join("obsidian-1.2.3.asar");
         let target_dir = temp.path().join("target");
         let target = target_dir.join("obsidian-1.2.3.asar");
-        write_file(&source, b"alpha");
-        write_file(&target, b"alpha");
-        install_build(&paths, &source, Some("active"));
+        write_file(&source, b"alpha")?;
+        write_file(&target, b"alpha")?;
+        install_build(&paths, &source, Some("active"))?;
         targets_add(
             &paths,
             TargetAddArgs {
                 name: "linux".to_string(),
                 path: target_dir,
             },
-        )
-        .unwrap();
+        )?;
 
         let error = remove(
             &paths,
@@ -397,18 +351,20 @@ mod tests {
         .unwrap_err();
 
         assert!(error.to_string().contains("pass --force"));
-        assert_eq!(Catalog::load(&paths.catalog_path).unwrap().builds.len(), 1);
+        assert_eq!(Catalog::load(&paths.catalog_path)?.builds.len(), 1);
+        Ok(())
     }
 
     #[test]
-    fn prune_deletes_unreferenced_stored_files() {
-        let (_temp, paths) = paths();
-        fs::create_dir_all(&paths.builds_dir).unwrap();
+    fn prune_deletes_unreferenced_stored_files() -> Result<()> {
+        let (_temp, paths) = paths()?;
+        fs::create_dir_all(&paths.builds_dir)?;
         let orphan = paths.builds_dir.join("orphan.asar");
-        fs::write(&orphan, b"orphan").unwrap();
+        fs::write(&orphan, b"orphan")?;
 
-        prune(&paths, PruneArgs { dry_run: false }).unwrap();
+        prune(&paths, PruneArgs { dry_run: false })?;
 
         assert!(!orphan.exists());
+        Ok(())
     }
 }
